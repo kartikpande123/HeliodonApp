@@ -1,18 +1,40 @@
-import { DarkTheme, DefaultTheme, ThemeProvider } from 'expo-router';
-import * as SplashScreen from 'expo-splash-screen';
-import { useColorScheme } from 'react-native';
+// src/app/_layout.tsx
+import { Stack } from "expo-router";
+import { StatusBar } from "expo-status-bar";
+import { SafeAreaProvider } from "react-native-safe-area-context";
+import { useEffect, useState } from "react";
+import { ActivityIndicator, View } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
-import { AnimatedSplashOverlay } from '@/components/animated-icon';
-import AppTabs from '@/components/app-tabs';
+const HEADER_BG = "#0f1b33";
+const GOLD = "#f5b942";
 
-SplashScreen.preventAutoHideAsync();
+export default function RootLayout() {
+  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
 
-export default function TabLayout() {
-  const colorScheme = useColorScheme();
+  useEffect(() => {
+    // Just simulate a quick splash check to let things load cleanly.
+    // The actual redirecting will be handled by the screens themselves.
+    const timer = setTimeout(() => setIsCheckingAuth(false), 100);
+    return () => clearTimeout(timer);
+  }, []);
+
+  if (isCheckingAuth) {
+    return (
+      <View style={{ flex: 1, backgroundColor: HEADER_BG, justifyContent: "center", alignItems: "center" }}>
+        <ActivityIndicator size="large" color={GOLD} />
+      </View>
+    );
+  }
+
   return (
-    <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <AnimatedSplashOverlay />
-      <AppTabs />
-    </ThemeProvider>
+    <SafeAreaProvider>
+      <StatusBar style="light" />
+      <Stack screenOptions={{ headerShown: false }}>
+        <Stack.Screen name="(tabs)" />
+        <Stack.Screen name="login" />
+        <Stack.Screen name="simulate" />
+      </Stack>
+    </SafeAreaProvider>
   );
 }
