@@ -1,13 +1,11 @@
 import { onValue, ref, update } from "firebase/database";
 import {
   AlertTriangle,
-  Calendar,
-  CheckCircle2,
-  Settings,
-  RotateCw,
-  Cpu,
   ArrowUp,
   Circle,
+  Cpu,
+  RotateCw,
+  Settings,
 } from "lucide-react-native";
 import React, { useEffect, useRef, useState } from "react";
 import {
@@ -232,33 +230,16 @@ export default function Calibration() {
   });
 
   // ── Device Status Listener & 10s Offline Timer ──
+
+  // ── Device Status Listener ──
   useEffect(() => {
     const deviceRef = ref(db, "device/online");
-let offlineTimer: ReturnType<typeof setTimeout> | null = null;
-
     const unsubscribe = onValue(
       deviceRef,
       (snapshot) => {
         const online = snapshot.val() === true;
         setIsOnline(online);
         setDeviceLoading(false);
-
-        // Clear existing timer
-        if (offlineTimer) {
-          clearTimeout(offlineTimer);
-          offlineTimer = null;
-        }
-
-        // If online is true, set a 10s timer to flip it back to false
-        if (online) {
-          offlineTimer = setTimeout(async () => {
-            try {
-              await update(ref(db, "device"), { online: false });
-            } catch (error) {
-              console.error("Failed to set device offline after 10s:", error);
-            }
-          }, 10000);
-        }
       },
       (error) => {
         console.error("Device status error:", error);
@@ -268,7 +249,6 @@ let offlineTimer: ReturnType<typeof setTimeout> | null = null;
 
     return () => {
       unsubscribe();
-      if (offlineTimer) clearTimeout(offlineTimer);
     };
   }, []);
 
@@ -671,8 +651,8 @@ let offlineTimer: ReturnType<typeof setTimeout> | null = null;
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: PAGE_BG },
   // Added maxWidth and alignSelf to make it responsive on tablets
-  pageContent: { 
-    padding: 16, 
+  pageContent: {
+    padding: 16,
     paddingBottom: 40,
     maxWidth: 800,
     width: "100%",

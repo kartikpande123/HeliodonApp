@@ -328,6 +328,18 @@ type Geo = {
 
 type SendStatus = { type: "success" | "error"; msg: string };
 
+// FIX: true when two resolved locations are the same physical place
+const isSameLocation = (
+  a: Geo | null,
+  lat: number,
+  lon: number,
+  tz: string,
+) =>
+  !!a &&
+  a.tz === tz &&
+  Math.abs(a.lat - lat) < 1e-4 &&
+  Math.abs(a.lon - lon) < 1e-4;
+
 // ─── Small animated UI pieces ────────────────────────────────────────────────
 
 // Fade + slide-up on mount
@@ -555,6 +567,12 @@ const LocationAndTime = () => {
 
   // ── Resolved location ──
   const [geo, setGeo] = useState<Geo | null>(null);
+  // FIX: ref that is always current, so async code never reads a stale `geo`
+  const geoRef = useRef<Geo | null>(null);
+  const applyGeo = (g: Geo) => {
+    geoRef.current = g;
+    setGeo(g);
+  };
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoError, setGeoError] = useState("");
 
@@ -632,24 +650,27 @@ const LocationAndTime = () => {
 
   // ─── API helpers ───────────────────────────────────────────────────────────
   // Returns the IANA timezone of a coordinate, or null if it can't be found.
-  // (No silent fallback to the phone's timezone any more.)
+  // FIX: retries once before giving up, so a single flaky request doesn't
+  // leave `geo` unset (which used to make the next Calculate reset the time).
   const getTimezone = async (
     lat: number,
     lon: number,
   ): Promise<string | null> => {
-    try {
-      const res = await fetch(`${TIMEAPI}?latitude=${lat}&longitude=${lon}`);
-      const data = await res.json();
-      if (data?.timeZone) return data.timeZone as string;
-    } catch {}
-    // backup source
-    try {
-      const res = await fetch(
-        `${OPEN_METEO}?latitude=${lat}&longitude=${lon}&current=temperature_2m&timezone=auto`,
-      );
-      const data = await res.json();
-      if (data?.timezone) return data.timezone as string;
-    } catch {}
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch(`${TIMEAPI}?latitude=${lat}&longitude=${lon}`);
+        const data = await res.json();
+        if (data?.timeZone) return data.timeZone as string;
+      } catch {}
+      // backup source
+      try {
+        const res = await fetch(
+          `${OPEN_METEO}?latitude=${lat}&longitude=${lon}&current=temperature_2m&timezone=auto`,
+        );
+        const data = await res.json();
+        if (data?.timezone) return data.timezone as string;
+      } catch {}
+    }
     return null;
   };
 
@@ -665,13 +686,15 @@ const LocationAndTime = () => {
     return `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
   };
 
-  // Resolves the typed place / coordinates. When the location is NEW, the date
-  // and time are switched to that place's current local time, and that fresh
-  // value is also returned (state isn't updated yet inside the caller).
+  // Resolves the typed place / coordinates. The date and time are switched to
+  // the place's current local time ONLY when the physical location actually
+  // changed. Re-resolving the same place never touches the user's date/time.
   const resolveGeo = async (
     onError: (msg: string) => void,
   ): Promise<{ geo: Geo; now: Date | null } | null> => {
-    if (geo && geo.query === currentQuery) return { geo, now: null };
+    // FIX: read the ref (always current), not the stale `geo` from the closure
+    const cur = geoRef.current;
+    if (cur && cur.query === currentQuery) return { geo: cur, now: null };
 
     let lat: number;
     let lon: number;
@@ -733,9 +756,16 @@ const LocationAndTime = () => {
       return null;
     }
     const g: Geo = { query: currentQuery, lat, lon, tz, displayName };
-    setGeo(g);
 
-    // Jump to the current date & time of that place
+    // FIX: re-read the ref AFTER the awaits; another resolve may have finished
+    // meanwhile and already set this same location.
+    const sameLocation = isSameLocation(geoRef.current, lat, lon, tz);
+    applyGeo(g);
+
+    // Same place → keep the date & time the user picked
+    if (sameLocation) return { geo: g, now: null };
+
+    // Genuinely new place → jump to its current local time
     const now = nowInZone(tz);
     setDate(now);
     setTime(now);
@@ -934,8 +964,9 @@ const LocationAndTime = () => {
     };
   }, [place, showSugg]);
 
-  // Picking a suggestion immediately switches date & time to that place's
-  // local time (Washington → Washington time, Tokyo → Tokyo time, ...).
+  // Picking a suggestion switches date & time to that place's local time
+  // (Washington → Washington time, Tokyo → Tokyo time, ...), but only if it is
+  // a different location from the one already loaded.
   const pickSuggestion = async (sg: Suggestion) => {
     selectedRef.current = sg;
     setPlace(sg.label);
@@ -945,16 +976,23 @@ const LocationAndTime = () => {
     const tz = await getTimezone(sg.lat, sg.lon);
     // if lookup failed or user already chose something else, Calculate will resolve it
     if (!tz || selectedRef.current !== sg) return;
-    setGeo({
+
+    // FIX: don't reset the time when the same place is picked again
+    const sameLocation = isSameLocation(geoRef.current, sg.lat, sg.lon, tz);
+
+    applyGeo({
       query: sg.label,
       lat: sg.lat,
       lon: sg.lon,
       tz,
       displayName: sg.label,
     });
-    const now = nowInZone(tz);
-    setDate(now);
-    setTime(now);
+
+    if (!sameLocation) {
+      const now = nowInZone(tz);
+      setDate(now);
+      setTime(now);
+    }
   };
 
   // Lat/Long mode: once both values are valid, detect the timezone and
@@ -997,7 +1035,8 @@ const LocationAndTime = () => {
   // "Use current date & time" → current time AT THE SELECTED PLACE
   const setNow = async () => {
     const r = await resolveGeo(() => {});
-    const tz = r?.geo.tz ?? geo?.tz;
+    // FIX: use the ref instead of the stale `geo`
+    const tz = r?.geo.tz ?? geoRef.current?.tz;
     const n = tz ? nowInZone(tz) : new Date();
     setDate(n);
     setTime(n);
@@ -1137,7 +1176,9 @@ const LocationAndTime = () => {
       setTime(t);
     },
     onCommit: (d: Date, t: Date) => {
-      if (geo) runCompute(geo, d, t);
+      // FIX: use the ref so the chart always commits against the latest geo
+      const g = geoRef.current;
+      if (g) runCompute(g, d, t);
     },
   };
   const pending = useRef<{ d: Date; t: Date } | null>(null);
@@ -1181,7 +1222,8 @@ const LocationAndTime = () => {
       date.getDate(),
     );
     setDate(nd);
-    if (geo) runCompute(geo, nd, time);
+    const g = geoRef.current; // FIX: ref instead of stale `geo`
+    if (g) runCompute(g, nd, time);
   };
 
   let tileIdx = 0;
@@ -1259,7 +1301,7 @@ const LocationAndTime = () => {
                 />
                 <TextInput
                   style={styles.inputInner}
-                  placeholder="e.g. Washington, USA"
+                  placeholder="e.g. Dharwad, Karnataka"
                   placeholderTextColor="#94a3b8"
                   selectionColor={GOLD_DARK}
                   value={place}

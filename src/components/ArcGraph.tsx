@@ -7,7 +7,7 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { WebView } from "react-native-webview";
+import { WebView, WebViewMessageEvent } from "react-native-webview";
 
 export type SunResult = {
   place: string;
@@ -25,11 +25,15 @@ export type SunResult = {
   utcISO: string;
 };
 
-type Props = { result: SunResult | null };
+// NEW: optional onRendered callback, fired once the scene has drawn the update
+type Props = { result: SunResult | null; onRendered?: () => void };
 
 // ─── Layout knobs ────────────────────────────────────────────────────────────
 const CARD_PADDING = 16;
 const BOX_GAP = 3;
+
+// NEW: if the WebView never reports back, stop showing the loader after this
+const RENDER_TIMEOUT_MS = 20000;
 
 const THREE_VERSION = "0.160.0";
 
@@ -220,7 +224,8 @@ function disposeGroup(g) {
   });
 }
 
-function build(arcAngle, carriageAngle, sunAltitude) {
+// NEW: seq identifies which update this is, so React can match the reply
+function build(arcAngle, carriageAngle, sunAltitude, seq) {
   if (dyn) { scene.remove(dyn); disposeGroup(dyn); }
   dyn = new THREE.Group();
 
@@ -284,9 +289,17 @@ function build(arcAngle, carriageAngle, sunAltitude) {
   dyn.add(ray);
 
   scene.add(dyn);
+
+  // NEW: wait two frames so the new geometry is really on screen, then tell
+  // React Native this update is done (it hides the loader).
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (window.ReactNativeWebView) {
+      window.ReactNativeWebView.postMessage(JSON.stringify({ type: "rendered", seq: seq }));
+    }
+  }));
 }
 
-window.updateScene = (arc, car, alt) => build(arc, car, alt);
+window.updateScene = (arc, car, alt, seq) => build(arc, car, alt, seq);
 window.resetCamera = () => {
   camera.position.copy(CAM_POS);
   controls.target.copy(CAM_TARGET);
@@ -319,22 +332,63 @@ const LEGEND = [
   { color: "#fbbf24", label: "Sun ray" },
 ];
 
-const ArcGraph = ({ result }: Props) => {
+const ArcGraph = ({ result, onRendered }: Props) => {
   const webRef = useRef<WebView>(null);
   const [loaded, setLoaded] = useState(false);
+
+  // NEW: true from the moment an update starts until the scene has drawn it
+  const [busy, setBusy] = useState(true);
+  const seqRef = useRef(0); // id of the latest update sent to the WebView
+  const renderedSeqRef = useRef(0); // id of the latest update the WebView confirmed
+  const onRenderedRef = useRef(onRendered);
+  onRenderedRef.current = onRendered;
+
+  // NEW: if the result goes away, the WebView unmounts, so start from scratch
+  useEffect(() => {
+    if (!result) {
+      setLoaded(false);
+      setBusy(true);
+    }
+  }, [result]);
 
   useEffect(() => {
     if (!result || !loaded) return;
     const a = parseFloat(result.arcAngle);
     const c = parseFloat(result.carriageAngle);
     const alt = parseFloat(result.altitude);
+
+    const seq = ++seqRef.current;
+    setBusy(true);
+
     webRef.current?.injectJavaScript(
       `(function(){
-         if (window.__ready && window.updateScene) { window.updateScene(${a}, ${c}, ${alt}); }
-         else { window.__pending = [${a}, ${c}, ${alt}]; }
+         if (window.__ready && window.updateScene) { window.updateScene(${a}, ${c}, ${alt}, ${seq}); }
+         else { window.__pending = [${a}, ${c}, ${alt}, ${seq}]; }
        })(); true;`,
     );
+
+    // NEW: safety net so the loader can never get stuck forever
+    const t = setTimeout(() => {
+      if (seqRef.current === seq && renderedSeqRef.current !== seq) {
+        renderedSeqRef.current = seq;
+        setBusy(false);
+        onRenderedRef.current?.();
+      }
+    }, RENDER_TIMEOUT_MS);
+    return () => clearTimeout(t);
   }, [result, loaded]);
+
+  // NEW: the WebView tells us when the scene has really drawn an update
+  const onMessage = (e: WebViewMessageEvent) => {
+    try {
+      const msg = JSON.parse(e.nativeEvent.data);
+      if (msg?.type === "rendered" && msg.seq === seqRef.current) {
+        renderedSeqRef.current = msg.seq;
+        setBusy(false);
+        onRenderedRef.current?.();
+      }
+    } catch {}
+  };
 
   const resetCamera = () =>
     webRef.current?.injectJavaScript(
@@ -368,11 +422,22 @@ const ArcGraph = ({ result }: Props) => {
           androidLayerType="hardware"
           mixedContentMode="always"
           onLoadEnd={() => setLoaded(true)}
+          onMessage={onMessage}
         />
 
-        {!loaded && (
-          <View style={styles.loading} pointerEvents="none">
+        {/* NEW: loader. Solid on first load, translucent on later updates */}
+        {busy && (
+          <View
+            style={[
+              styles.loading,
+              loaded && styles.loadingUpdate,
+            ]}
+            pointerEvents="none"
+          >
             <ActivityIndicator color="#7dd3fc" />
+            <Text style={styles.loadingText}>
+              {loaded ? "Updating graphic…" : "Loading 3D scene…"}
+            </Text>
           </View>
         )}
 
@@ -424,8 +489,12 @@ const styles = StyleSheet.create({
     ...StyleSheet.absoluteFill,
     alignItems: "center",
     justifyContent: "center",
+    gap: 10,
     backgroundColor: "#0f172a",
   },
+  // NEW: see-through version used while updating an already visible scene
+  loadingUpdate: { backgroundColor: "rgba(15,23,42,0.72)" },
+  loadingText: { color: "#cbd5e1", fontSize: 12, fontWeight: "600" },
   resetBtn: {
     position: "absolute",
     bottom: 10,

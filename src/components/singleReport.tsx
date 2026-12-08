@@ -1,20 +1,24 @@
 // src/components/singleReport.tsx
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { FileDown, FilePlus2, Trash2, X } from "lucide-react-native";
-import React, { useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
-  Modal,
-  TextInput,
-  KeyboardAvoidingView,
-  Platform,
 } from "react-native";
-import { generatePDF, ReportData, AuthDetails } from "../utils/singlepdfGenerator";
+import {
+  AuthDetails,
+  generatePDF,
+  ReportData,
+} from "../utils/singlepdfGenerator";
 import type { SunResult } from "./ArcGraph";
 import { BORDER, GOLD, INK, MUTED, NAVY } from "./LocationAndTimeStyles";
 
@@ -58,11 +62,11 @@ const SingleReport = ({ result, calculating = false }: Props) => {
   const [reports, setReports] = useState<ReportData[]>([]);
   const [ready, setReady] = useState(false);
   const [generating, setGenerating] = useState(false);
-  
-  // Auth and Modal state
+
   const [authDetails, setAuthDetails] = useState<AuthDetails | null>(null);
   const [showStudentModal, setShowStudentModal] = useState(false);
   const [studentName, setStudentName] = useState("");
+  const [studentUsn, setStudentUsn] = useState("");
   const [pendingReportList, setPendingReportList] = useState<ReportData[]>([]);
 
   useEffect(() => {
@@ -109,23 +113,31 @@ const SingleReport = ({ result, calculating = false }: Props) => {
     if (current && !isAdded) save([...reports, current]);
   };
 
-  const executePDFGeneration = async (list: ReportData[], name?: string) => {
+  const executePDFGeneration = async (
+    list: ReportData[],
+    name?: string,
+    usn?: string,
+  ) => {
     if (!authDetails) return;
     setGenerating(true);
-    
+
     await generatePDF(list, {
       ...authDetails,
       name: name,
+      usn: usn,
     });
 
-    // Clear AsyncStorage and reset the state once generation completes
     try {
       await AsyncStorage.removeItem(STORAGE_KEY);
       setReports([]);
+
+      // Clear name and USN after successful generation
+      setStudentName("");
+      setStudentUsn("");
     } catch (e) {
       console.warn("Could not clear saved reports", e);
     }
-    
+
     setGenerating(false);
   };
 
@@ -168,13 +180,18 @@ const SingleReport = ({ result, calculating = false }: Props) => {
     }
   };
 
-  const submitStudentName = () => {
-    if (!studentName.trim()) {
-      Alert.alert("Required", "Please enter your name and USN.");
+  // Both Name and USN are required
+  const submitStudentInfo = () => {
+    if (!studentName.trim() || !studentUsn.trim()) {
+      Alert.alert("Required", "Please enter your Name and USN.");
       return;
     }
     setShowStudentModal(false);
-    executePDFGeneration(pendingReportList, studentName.trim());
+    executePDFGeneration(
+      pendingReportList,
+      studentName.trim(),
+      studentUsn.trim(),
+    );
   };
 
   const confirmClear = () =>
@@ -252,36 +269,49 @@ const SingleReport = ({ result, calculating = false }: Props) => {
         </View>
       )}
 
-      {/* Student Name Input Modal */}
+      {/* Modal for Student Name + USN (both required) */}
       <Modal visible={showStudentModal} transparent animationType="fade">
-        <KeyboardAvoidingView 
-          behavior={Platform.OS === "ios" ? "padding" : "height"} 
+        <KeyboardAvoidingView
+          behavior={Platform.OS === "ios" ? "padding" : "height"}
           style={s.modalOverlay}
         >
           <View style={s.modalBox}>
             <Text style={s.modalTitle}>Student Details</Text>
-            <Text style={s.modalSub}>Please enter your Name and USN for the report.</Text>
-            
+            <Text style={s.modalSub}>
+              Please enter your details to include in the generated report.
+            </Text>
+
+            <Text style={s.inputLabel}>Name (Max 20 chars) *</Text>
             <TextInput
               style={s.modalInput}
-              placeholder="e.g. John Doe (1RV20CS001)"
+              placeholder="Enter your name"
               placeholderTextColor={MUTED}
               value={studentName}
               onChangeText={setStudentName}
-              autoFocus
+              maxLength={20}
+            />
+
+            <Text style={s.inputLabel}>USN / Reg No (Max 20 chars) *</Text>
+            <TextInput
+              style={s.modalInput}
+              placeholder="Enter USN / Reg No"
+              placeholderTextColor={MUTED}
+              value={studentUsn}
+              onChangeText={setStudentUsn}
+              maxLength={20}
             />
 
             <View style={s.modalActions}>
-              <TouchableOpacity 
-                style={s.modalCancel} 
+              <TouchableOpacity
+                style={s.modalCancel}
                 onPress={() => setShowStudentModal(false)}
               >
                 <Text style={s.modalCancelText}>Cancel</Text>
               </TouchableOpacity>
-              
-              <TouchableOpacity 
-                style={s.modalSubmit} 
-                onPress={submitStudentName}
+
+              <TouchableOpacity
+                style={s.modalSubmit}
+                onPress={submitStudentInfo}
               >
                 <Text style={s.modalSubmitText}>Generate PDF</Text>
               </TouchableOpacity>
@@ -289,7 +319,6 @@ const SingleReport = ({ result, calculating = false }: Props) => {
           </View>
         </KeyboardAvoidingView>
       </Modal>
-
     </View>
   );
 };
@@ -339,7 +368,6 @@ const s = StyleSheet.create({
   itemPlace: { fontSize: 13, fontWeight: "600", color: INK },
   itemMeta: { fontSize: 11, color: MUTED, marginTop: 1 },
 
-  // Modal Styles
   modalOverlay: {
     flex: 1,
     backgroundColor: "rgba(11, 20, 40, 0.6)",
@@ -369,6 +397,12 @@ const s = StyleSheet.create({
     color: MUTED,
     marginBottom: 16,
   },
+  inputLabel: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: NAVY,
+    marginBottom: 6,
+  },
   modalInput: {
     backgroundColor: "#f4f6fa",
     borderWidth: 1,
@@ -378,12 +412,13 @@ const s = StyleSheet.create({
     height: 48,
     fontSize: 15,
     color: INK,
-    marginBottom: 20,
+    marginBottom: 16,
   },
   modalActions: {
     flexDirection: "row",
     justifyContent: "flex-end",
     gap: 12,
+    marginTop: 8,
   },
   modalCancel: {
     paddingVertical: 10,

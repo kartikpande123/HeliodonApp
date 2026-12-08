@@ -1,5 +1,5 @@
 import { initializeApp } from "firebase/app";
-import { getDatabase } from "firebase/database";
+import { getDatabase, ref, onValue, update } from "firebase/database";
 
 const firebaseConfig = {
   apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY,
@@ -16,3 +16,27 @@ const app = initializeApp(firebaseConfig);
 
 // Initialize Realtime Database
 export const db = getDatabase(app);
+
+// ── GLOBAL DEVICE OFFLINE TIMER (Set to 20 minutes for testing) ──
+let offlineTimer: ReturnType<typeof setTimeout> | null = null;
+
+onValue(ref(db, "device/online"), (snapshot) => {
+  const isOnline = snapshot.val() === true;
+
+  // Clear any existing timer to reset the countdown
+  if (offlineTimer) {
+    clearTimeout(offlineTimer);
+    offlineTimer = null;
+  }
+
+  // If the device just said "I am online", start the timer
+  if (isOnline) {
+    offlineTimer = setTimeout(async () => {
+      try {
+        await update(ref(db, "device"), { online: false });
+      } catch (error) {
+        console.error("Failed to set device offline after 20 minutes:", error);
+      }
+    }, 1200000); // 1,200,000 milliseconds = 20 minutes
+  }
+});

@@ -1,4 +1,5 @@
 // src/utils/singlepdfGenerator.ts
+import { Asset } from "expo-asset";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Print from "expo-print";
 import * as Sharing from "expo-sharing";
@@ -20,11 +21,11 @@ export type ReportData = {
   sunset: string;
 };
 
-// New Auth Details Type
 export type AuthDetails = {
   role: "student" | "admin";
-  name?: string; // e.g. "John Doe (1RV20CS001)"
-  loginTime: string; // ISO string
+  name?: string; // Name of the student for header
+  usn?: string; // NEW: student USN / Reg No
+  loginTime: string;
 };
 
 const esc = (v: string) =>
@@ -32,9 +33,14 @@ const esc = (v: string) =>
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 
-const makeFileName = () => {
+const makeFileName = (studentName?: string) => {
   const d = new Date();
-  return `Heliodon_Report_${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+  const timeStr = `${d.getFullYear()}${pad2(d.getMonth() + 1)}${pad2(d.getDate())}_${pad2(d.getHours())}${pad2(d.getMinutes())}${pad2(d.getSeconds())}`;
+  if (studentName) {
+    const safeName = studentName.replace(/[^a-z0-9]/gi, "_").substring(0, 15);
+    return `Heliodon_${safeName}_${timeStr}`;
+  }
+  return `Heliodon_Report_${timeStr}`;
 };
 
 const saveToAndroidFolder = async (uri: string, name: string) => {
@@ -56,6 +62,21 @@ const saveToAndroidFolder = async (uri: string, name: string) => {
   return true;
 };
 
+const getLogoBase64 = async () => {
+  try {
+    const asset = Asset.fromModule(require("../../assets/images/logo.png"));
+    await asset.downloadAsync();
+    if (!asset.localUri) return "";
+    const base64 = await FileSystem.readAsStringAsync(asset.localUri, {
+      encoding: FileSystem.EncodingType.Base64,
+    });
+    return `data:image/png;base64,${base64}`;
+  } catch (e) {
+    console.warn("Could not load logo", e);
+    return "";
+  }
+};
+
 export const generatePDF = async (reports: ReportData[], auth: AuthDetails) => {
   if (!reports || reports.length === 0) return;
 
@@ -66,17 +87,17 @@ export const generatePDF = async (reports: ReportData[], auth: AuthDetails) => {
       timeStyle: "short",
     }).format(loginDate);
 
-    // Build the user info header block
-    const userHeaderHtml = `
-      <div style="margin-bottom: 20px; padding: 10px; background: #f8fafc; border-radius: 8px; border: 1px solid #e2e8f0; font-size: 12px; display: flex; justify-content: space-between;">
-        <div>
-          <strong style="color: #0f172a;">User:</strong> ${auth.role === "student" ? esc(auth.name || "Student") : "Administrator"}
-        </div>
-        <div>
-          <strong style="color: #0f172a;">Logged in:</strong> ${loginString}
-        </div>
-      </div>
-    `;
+    const logoBase64 = await getLogoBase64();
+
+    // Student: show Name and USN side by side
+    const userInfoHtml =
+      auth.role === "student"
+        ? `<strong>Name:</strong> ${esc(auth.name || "Student")}${
+            auth.usn
+              ? ` &nbsp;|&nbsp; <strong>USN:</strong> ${esc(auth.usn)}`
+              : ""
+          }`
+        : `<strong>Role:</strong> Administrator`;
 
     const htmlContent = `
       <!DOCTYPE html>
@@ -85,91 +106,157 @@ export const generatePDF = async (reports: ReportData[], auth: AuthDetails) => {
           <meta charset="utf-8">
           <title>Heliodon Report</title>
           <style>
-            @page { margin: 20mm; }
+            @page { size: A4; margin: 15mm; }
             body { font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; color: #0f172a; margin: 0; padding: 0; }
-            
-            .report-page { 
-              height: 45vh; /* Takes roughly half the page height */
+
+            .page-container {
               page-break-after: always;
               display: flex;
               flex-direction: column;
-              border: 1px solid #e3e8f1; 
+              height: 100%; 
+            }
+            .page-container:last-child { page-break-after: auto; }
+
+            .report-box { 
+              border: 1px solid #e2e8f0; 
               border-radius: 12px; 
-              padding: 20px;
-              margin-bottom: 10px;
+              padding: 24px; 
+              background-color: #ffffff;
+              height: 52%; 
+              display: flex;
+              flex-direction: column;
+              box-sizing: border-box;
             }
             
-            .header { text-align: center; margin-bottom: 15px; border-bottom: 2px solid #f2b53a; padding-bottom: 10px; }
-            .header h1 { color: #0b1428; margin: 0; font-size: 20px; }
-            .header p { color: #64748b; margin: 5px 0 0 0; font-size: 12px; }
+            .header { text-align: center; margin-bottom: 16px; border-bottom: 3px solid #f2b53a; padding-bottom: 12px; display: flex; align-items: center; justify-content: center; gap: 12px; }
+            .header img { width: 48px; height: 48px; object-fit: contain; }
+            .header-text { text-align: left; }
+            .header h1 { color: #0b1428; margin: 0; font-size: 24px; font-weight: 900; letter-spacing: 1px; }
+            .header p { color: #64748b; margin: 4px 0 0 0; font-size: 13px; font-weight: 600; }
             
-            .report-header { display: flex; justify-content: space-between; border-bottom: 1px solid #e3e8f1; padding-bottom: 8px; margin-bottom: 12px; }
-            .place-name { font-weight: bold; font-size: 16px; color: #0b1428; }
-            .date { color: #64748b; font-size: 13px; }
+            .user-info { display: flex; justify-content: space-between; font-size: 13px; background: #f8fafc; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; border: 1px solid #e2e8f0; color: #334155; font-weight: 600; }
             
-            .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; flex-grow: 1; }
-            .data-item { background: #f8fafc; padding: 10px; border-radius: 8px; border: 1px solid #f1f5f9; }
-            .label { font-size: 10px; font-weight: 700; color: #64748b; text-transform: uppercase; margin-bottom: 4px; }
-            .value { font-size: 15px; font-weight: bold; color: #0b1428; }
+            .summary-block {
+              background: #f8fafc;
+              border: 1px solid #e2e8f0;
+              border-radius: 8px;
+              padding: 12px;
+              margin-bottom: 16px;
+            }
+            .summary-row {
+              display: flex;
+              justify-content: space-between;
+              margin-bottom: 8px;
+              font-size: 15px;
+            }
+            .summary-row:last-child { margin-bottom: 0; }
+            .summary-key { font-weight: 800; color: #c48a14; text-transform: uppercase; font-size: 12px; letter-spacing: 0.5px; }
+            .summary-value { font-weight: 800; color: #0b1428; text-align: right; }
             
-            .manual-space { 
-              height: 45vh; /* Bottom half reserved for manual */
+            .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; flex-grow: 1; }
+            
+            .data-item { background: #ffffff; padding: 10px 12px; border-radius: 8px; border: 1px solid #e2e8f0; border-left: 4px solid #f2b53a; display: flex; flex-direction: column; justify-content: center; }
+            .data-key { font-size: 11px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 2px; }
+            .data-value { font-size: 16px; font-weight: 800; color: #0b1428; }
+            
+            .footer-note {
+              text-align: center;
+              font-size: 11px;
+              color: #94a3b8;
+              margin-top: auto;
+              padding-top: 12px;
+              font-weight: 600;
+            }
+
+            /* Bottom Space for Diagram */
+            .diagram-space { 
+              height: 43%;
+              border: 2px dashed #cbd5e1;
+              border-radius: 12px;
               display: flex;
               align-items: center;
               justify-content: center;
-              border: 2px dashed #cbd5e1;
-              border-radius: 12px;
               color: #94a3b8;
-              font-size: 14px;
-              page-break-after: always;
+              font-size: 18px;
+              font-weight: 700;
+              margin-top: 3%;
+              text-transform: uppercase;
+              letter-spacing: 2px;
             }
-            .manual-space:last-child { page-break-after: auto; }
           </style>
         </head>
         <body>
-          ${reports.map((r, index) => `
-            <div class="report-page">
-              <div class="header">
-                <h1>Heliodon Solar Report</h1>
-                <p>Generated on ${new Date().toLocaleDateString()}</p>
-              </div>
-              
-              ${userHeaderHtml}
+          ${reports
+            .map(
+              (r, index) => `
+            <div class="page-container">
+              <div class="report-box">
+                <div class="header">
+                  ${logoBase64 ? `<img src="${logoBase64}" alt="Logo" />` : ""}
+                  <div class="header-text">
+                    <h1>Heliodon Solar Report</h1>
+                    <p>Generated on ${new Date().toLocaleDateString()}</p>
+                  </div>
+                </div>
+                
+                <div class="user-info">
+                  <span>${userInfoHtml}</span>
+                  <span><strong>Logged in:</strong> ${loginString}</span>
+                </div>
 
-              <div class="report-header">
-                <span class="place-name">${index + 1}. ${esc(r.place)}</span>
-                <span class="date">${r.date} | ${r.time} (${r.tz})</span>
+                <div class="summary-block">
+                  <div class="summary-row">
+                    <span class="summary-key">Location</span>
+                    <span class="summary-value">${index + 1}. ${esc(r.place)}</span>
+                  </div>
+                  <div class="summary-row">
+                    <span class="summary-key">Date & Time</span>
+                    <span class="summary-value">${r.date} | ${r.time} (${r.tz})</span>
+                  </div>
+                </div>
+                
+                <div class="grid">
+                  <div class="data-item"><div class="data-key">Latitude</div><div class="data-value">${r.lat}°</div></div>
+                  <div class="data-item"><div class="data-key">Longitude</div><div class="data-value">${r.lon}°</div></div>
+                  <div class="data-item"><div class="data-key">Altitude</div><div class="data-value">${r.altitude}°</div></div>
+                  <div class="data-item"><div class="data-key">Azimuth</div><div class="data-value">${r.azimuth}°</div></div>
+                </div>
+
+                <div class="footer-note">
+                  This is a machine generated report.
+                </div>
               </div>
-              <div class="grid">
-                <div class="data-item"><div class="label">Latitude</div><div class="value">${r.lat}°</div></div>
-                <div class="data-item"><div class="label">Longitude</div><div class="value">${r.lon}°</div></div>
-                <div class="data-item"><div class="label">Altitude</div><div class="value">${r.altitude}°</div></div>
-                <div class="data-item"><div class="label">Azimuth</div><div class="value">${r.azimuth}°</div></div>
-                <div class="data-item"><div class="label">Arc Motor Angle</div><div class="value">${r.arcAngle}°</div></div>
-                <div class="data-item"><div class="label">Carriage Motor Angle</div><div class="value">${r.carriageAngle}°</div></div>
-                <div class="data-item"><div class="label">Sunrise</div><div class="value">${r.sunrise}</div></div>
-                <div class="data-item"><div class="label">Sunset</div><div class="value">${r.sunset}</div></div>
+
+              <div class="diagram-space">
+                Physical Diagram Here
               </div>
             </div>
-            
-            <div class="manual-space">
-              [ Space reserved for User Manual Image ]
-            </div>
-          `).join('')}
+          `,
+            )
+            .join("")}
         </body>
       </html>
     `;
 
     const { uri } = await Print.printToFileAsync({ html: htmlContent });
-    const name = makeFileName();
 
-    if (Platform.OS === "android" && (await saveToAndroidFolder(uri, name))) {
-      Alert.alert("Downloaded", `${name}.pdf saved to the selected folder.`);
+    const fileNameToUse = makeFileName(
+      auth.role === "student" ? auth.name : undefined,
+    );
+
+    if (
+      Platform.OS === "android" &&
+      (await saveToAndroidFolder(uri, fileNameToUse))
+    ) {
+      Alert.alert(
+        "Downloaded",
+        `${fileNameToUse}.pdf saved to the selected folder.`,
+      );
       return;
     }
 
     if (await Sharing.isAvailableAsync()) {
-      const namedUri = `${FileSystem.cacheDirectory}${name}.pdf`;
+      const namedUri = `${FileSystem.cacheDirectory}${fileNameToUse}.pdf`;
       await FileSystem.copyAsync({ from: uri, to: namedUri });
       await Sharing.shareAsync(namedUri, {
         mimeType: "application/pdf",
@@ -177,7 +264,10 @@ export const generatePDF = async (reports: ReportData[], auth: AuthDetails) => {
         UTI: "com.adobe.pdf",
       });
     } else {
-      Alert.alert("Error", "Saving or sharing is not available on this device.");
+      Alert.alert(
+        "Error",
+        "Saving or sharing is not available on this device.",
+      );
     }
   } catch (error: any) {
     console.error("PDF Generation Error:", error);
