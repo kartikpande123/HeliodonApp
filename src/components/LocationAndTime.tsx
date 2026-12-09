@@ -120,6 +120,8 @@ const fmtTime = (t: Date) => {
 const fmtHM = (mins: number) =>
   `${pad2(Math.floor(mins / 60))}:${pad2(mins % 60)}`;
 
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
 // ─── Sun position / sunrise-sunset (same algorithm as suncalc 1.x, always radians) ───
 const RAD = Math.PI / 180;
 const DAY_MS = 86400000;
@@ -541,6 +543,10 @@ const LocationAndTime = () => {
   const [error, setError] = useState("");
   const [result, setResult] = useState<SunResult | null>(null);
 
+  // ── Calculate button fill animation (0 - 100) ──
+  const fillAnim = useRef(new Animated.Value(0)).current;
+  const [fillPct, setFillPct] = useState(0);
+
   // ── Firebase ──
   const [sending, setSending] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -559,6 +565,31 @@ const LocationAndTime = () => {
   }, []);
 
   const controlsDisabled = !isOnline;
+
+  // Keep the percentage text in sync with the animated fill
+  useEffect(() => {
+    const id = fillAnim.addListener(({ value }) => {
+      setFillPct(Math.round(value));
+    });
+    return () => fillAnim.removeListener(id);
+  }, [fillAnim]);
+
+  // Smoothly move the fill to a target percentage
+  const animateFillTo = (to: number, duration = 220) =>
+    new Promise<void>((resolve) => {
+      Animated.timing(fillAnim, {
+        toValue: to,
+        duration,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: false, // width can't use the native driver
+      }).start(() => resolve());
+    });
+
+  const resetFill = () => {
+    fillAnim.stopAnimation();
+    fillAnim.setValue(0);
+    setFillPct(0);
+  };
 
   // ── Send-status animation ──
   const statusOpacity = useRef(new Animated.Value(0)).current;
@@ -814,18 +845,35 @@ const LocationAndTime = () => {
   };
 
   const calculate = async () => {
+    if (loading) return;
     setError("");
     clearStatus(); // Clear previous send status
     setShowSugg(false);
     setSuggestions([]);
+    resetFill();
     setLoading(true);
+    await new Promise((r) => setTimeout(r, 0)); // let the button repaint
+
     try {
+      // Stage 1: place + timezone lookup. The bar creeps up while we wait
+      // for the network (0 → ~55%).
+      animateFillTo(55, 1800);
       const r = await resolveGeo(setError);
-      if (r) runCompute(r.geo, r.now ?? date, r.now ?? time);
+
+      if (r) {
+        // Stage 2: calculate (→ 65%)
+        await animateFillTo(65, 150);
+        runCompute(r.geo, r.now ?? date, r.now ?? time);
+
+        // Stage 3: finish (→ 100%)
+        await animateFillTo(100, 250);
+        await sleep(250); // let the user see the full bar
+      }
     } catch (e: any) {
       setError(`Calculation failed: ${e?.message || "unknown error"}`);
     }
     setLoading(false);
+    resetFill();
   };
 
   const loadGeo = async () => {
@@ -1248,6 +1296,12 @@ const LocationAndTime = () => {
       </View>
     </Reveal>
   );
+
+  const fillWidth = fillAnim.interpolate({
+    inputRange: [0, 100],
+    outputRange: ["0%", "100%"],
+    extrapolate: "clamp",
+  });
 
   return (
     <ScrollView
@@ -1781,27 +1835,30 @@ const LocationAndTime = () => {
             </Reveal>
           )}
 
-          {/* Calculate */}
+          {/* Calculate: percentage colour-fill loading */}
           <PressScale
-            style={[styles.primaryButton, loading && styles.disabledBtn]}
+            style={styles.primaryButton}
             onPress={calculate}
             disabled={loading}
           >
-            {loading ? (
-              <>
-                <ActivityIndicator color={GOLD} size="small" />
-                <Text style={styles.primaryButtonText} numberOfLines={1}>
-                  Calculating…
-                </Text>
-              </>
-            ) : (
-              <>
-                <RotateCw size={18} color={GOLD} />
-                <Text style={styles.primaryButtonText} numberOfLines={1}>
-                  Calculate Position
-                </Text>
-              </>
+            {loading && (
+              <View
+                pointerEvents="none"
+                style={localStyles.calcFillClip}
+              >
+                <Animated.View
+                  style={[localStyles.calcFill, { width: fillWidth }]}
+                />
+              </View>
             )}
+            {loading ? (
+              <RotateCw size={18} color={GOLD} />
+            ) : (
+              <RotateCw size={18} color={GOLD} />
+            )}
+            <Text style={styles.primaryButtonText} numberOfLines={1}>
+              {loading ? `Calculating… ${fillPct}%` : "Calculate Position"}
+            </Text>
           </PressScale>
         </View>
       </Reveal>
@@ -2073,5 +2130,29 @@ const LocationAndTime = () => {
     </ScrollView>
   );
 };
+
+// Local styles for the Calculate button fill (kept here so
+// LocationAndTimeStyles.ts does not need to change).
+const localStyles = StyleSheet.create({
+  // Clips the fill to the button's rounded corners without clipping the
+  // button's own shadow.
+  calcFillClip: {
+    position: "absolute",
+    left: 0,
+    right: 0,
+    top: 0,
+    bottom: 0,
+    borderRadius: 12,
+    overflow: "hidden",
+  },
+  // Translucent gold grows across the navy button; the gold text stays readable
+  calcFill: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: "rgba(242,181,58,0.38)",
+  },
+});
 
 export default LocationAndTime;

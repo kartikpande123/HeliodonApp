@@ -28,6 +28,8 @@ import { ReactNode, useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Animated,
+  Easing,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -85,6 +87,8 @@ const fmtDate = (d: Date) => {
 
 const startOfDay = (d: Date) =>
   new Date(d.getFullYear(), d.getMonth(), d.getDate());
+
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 const STEPS_PER_DEG = 100;
 
@@ -174,6 +178,10 @@ export default function MultiDaySimulation() {
   const [stopping, setStopping] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
 
+  // --- Start button fill animation (0 - 100) ---
+  const fillAnim = useRef(new Animated.Value(0)).current;
+  const [fillPct, setFillPct] = useState(0);
+
   const navBusy = isWritingDb || graphicPending;
 
   // --- Device Status ---
@@ -192,6 +200,31 @@ export default function MultiDaySimulation() {
   const lastSynced = useRef<{ lat: number; lon: number; tz: string } | null>(
     null,
   );
+
+  // Keep the percentage text in sync with the animated fill
+  useEffect(() => {
+    const id = fillAnim.addListener(({ value }) => {
+      setFillPct(Math.round(value));
+    });
+    return () => fillAnim.removeListener(id);
+  }, [fillAnim]);
+
+  // Smoothly move the fill to a target percentage
+  const animateFillTo = (to: number, duration = 220) =>
+    new Promise<void>((resolve) => {
+      Animated.timing(fillAnim, {
+        toValue: to,
+        duration,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: false, // width can't use the native driver
+      }).start(() => resolve());
+    });
+
+  const resetFill = () => {
+    fillAnim.stopAnimation();
+    fillAnim.setValue(0);
+    setFillPct(0);
+  };
 
   useEffect(() => {
     (async () => {
@@ -446,10 +479,14 @@ export default function MultiDaySimulation() {
       return;
     }
 
+    resetFill();
     setStarting(true);
     await new Promise((r) => setTimeout(r, 0)); // let the spinner paint
 
     try {
+      // Stage 1: validation done, now time zone (0 → 20%)
+      animateFillTo(8, 150);
+
       // Make sure we have the real timezone of the selected place
       let tz = selectedTz;
       if (!tz) {
@@ -463,6 +500,7 @@ export default function MultiDaySimulation() {
         }
         setSelectedTz(tz);
       }
+      await animateFillTo(20, 200);
 
       const placeName =
         place.trim() || `${selectedLat.toFixed(4)}, ${selectedLon.toFixed(4)}`;
@@ -475,6 +513,11 @@ export default function MultiDaySimulation() {
       const results: SunResult[] = [];
       const curr = new Date(s);
 
+      // Keep the total calculation animation short even for many days
+      const stepMs = Math.max(8, Math.min(60, Math.floor(2000 / diffDays)));
+
+      // Stage 2: calculate every day (20 → 80%)
+      let done = 0;
       while (curr <= e) {
         const res = computeSunResult(
           curr,
@@ -496,10 +539,17 @@ export default function MultiDaySimulation() {
           carriageAngle: res.carriageAngle,
         });
         curr.setDate(curr.getDate() + 1);
+        done++;
+        // small pause so the fill visibly moves for each day
+        await animateFillTo(20 + (done / diffDays) * 60, stepMs);
       }
 
-      // Send day 1 to the machine first, then open the simulation screen
+      // Stage 3: send day 1 to the machine (80 → 100%)
+      await animateFillTo(85, 150);
       await updateHardwareAndUI(days, results, 0);
+      await animateFillTo(100, 200);
+      await sleep(250); // let the user see the full bar
+
       setSimDays(days);
       setSimResults(results);
       setIsSimulating(true);
@@ -511,6 +561,7 @@ export default function MultiDaySimulation() {
       );
     } finally {
       setStarting(false);
+      resetFill();
     }
   };
 
@@ -540,6 +591,9 @@ export default function MultiDaySimulation() {
     setStopping(false);
 
     if (authDetails?.role === "student") {
+      // always start with empty fields: no prefill from a previous report
+      setStudentName("");
+      setStudentUsn("");
       setShowStudentModal(true);
     } else {
       executePDF(simDays);
@@ -572,8 +626,19 @@ export default function MultiDaySimulation() {
       Alert.alert("Required", "Please enter your Name and USN.");
       return;
     }
+    const name = studentName.trim();
+    const usn = studentUsn.trim();
     setShowStudentModal(false);
-    executePDF(simDays, studentName.trim(), studentUsn.trim());
+    // clear right away so the next report never shows these values
+    setStudentName("");
+    setStudentUsn("");
+    executePDF(simDays, name, usn);
+  };
+
+  const cancelStudentInfo = () => {
+    setShowStudentModal(false);
+    setStudentName("");
+    setStudentUsn("");
   };
 
   const resetMachine = async () => {
@@ -839,7 +904,7 @@ export default function MultiDaySimulation() {
               <View style={styles.modalActions}>
                 <TouchableOpacity
                   style={styles.modalCancel}
-                  onPress={() => setShowStudentModal(false)}
+                  onPress={cancelStudentInfo}
                 >
                   <Text style={styles.modalCancelText}>Cancel</Text>
                 </TouchableOpacity>
@@ -864,6 +929,16 @@ export default function MultiDaySimulation() {
     !isOnline ||
     starting ||
     isResetting;
+
+  // Dim the button only when it is disabled for a reason OTHER than loading,
+  // so the fill animation stays bright while calculating.
+  const startDimmed = startDisabled && !starting;
+
+  const fillWidth = fillAnim.interpolate({
+    inputRange: [0, 100],
+    outputRange: ["0%", "100%"],
+    extrapolate: "clamp",
+  });
 
   return (
     <ScrollView
@@ -1089,20 +1164,32 @@ export default function MultiDaySimulation() {
           />
         )}
 
+        {/* Start button with percentage colour-fill loading */}
         <TouchableOpacity
-          style={[styles.startBtn, startDisabled && styles.disabled]}
+          style={[
+            styles.startBtn,
+            starting && styles.startBtnLoading,
+            startDimmed && styles.disabled,
+          ]}
           onPress={startSimulation}
           disabled={startDisabled}
+          activeOpacity={0.85}
         >
+          {starting && (
+            <Animated.View
+              pointerEvents="none"
+              style={[styles.startFill, { width: fillWidth }]}
+            />
+          )}
           {starting ? (
-            <ActivityIndicator size="small" color={NAVY} />
+            <Play size={18} color={NAVY} />
           ) : (
-            <Play size={18} color={startDisabled ? MUTED : NAVY} />
+            <Play size={18} color={startDimmed ? MUTED : NAVY} />
           )}
           <Text
-            style={[styles.startBtnText, startDisabled && { color: MUTED }]}
+            style={[styles.startBtnText, startDimmed && { color: MUTED }]}
           >
-            {starting ? "Starting…" : "Start Simulation"}
+            {starting ? `Starting… ${fillPct}%` : "Start Simulation"}
           </Text>
         </TouchableOpacity>
 
@@ -1169,6 +1256,16 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     gap: 10,
     marginTop: 10,
+    overflow: "hidden", // clips the fill to the rounded corners
+  },
+  // While loading: pale gold track, the solid GOLD fill grows over it
+  startBtnLoading: { backgroundColor: "#f9e3ad" },
+  startFill: {
+    position: "absolute",
+    left: 0,
+    top: 0,
+    bottom: 0,
+    backgroundColor: GOLD,
   },
   startBtnText: { fontSize: 16, fontWeight: "800", color: NAVY },
   headerTitle: {

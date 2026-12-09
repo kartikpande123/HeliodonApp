@@ -1,5 +1,6 @@
 import { StatusBar } from "expo-status-bar";
 import {
+  BookOpen,
   ChevronRight,
   Globe,
   Headphones,
@@ -8,7 +9,7 @@ import {
   Phone,
   Sparkles,
 } from "lucide-react-native";
-import React, { useEffect, useRef } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Animated,
   Easing,
@@ -20,6 +21,7 @@ import {
   View,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import UserManual from "../../components/userManual"; // adjust path if needed
 
 // ─── Theme (matches LocationAndTime) ────────────────────────────────────────
 const NAVY = "#0b1428";
@@ -165,13 +167,14 @@ const QuickChip = ({
     <Animated.View style={{ transform: [{ scale }] }}>
       <TouchableOpacity
         style={styles.chip}
-        activeOpacity={0.8}
+        activeOpacity={0.85}
         onPress={onPress}
         onPressIn={() => to(0.95)}
         onPressOut={() => to(1)}
       >
-        {icon}
+        <View style={styles.chipIconWrap}>{icon}</View>
         <Text style={styles.chipText}>{label}</Text>
+        <ChevronRight size={16} color={NAVY} />
       </TouchableOpacity>
     </Animated.View>
   );
@@ -284,6 +287,7 @@ const CompanyCard = ({
 
 // ─── Main Screen ────────────────────────────────────────────────────────────
 const Support = () => {
+  const [manualOpen, setManualOpen] = useState(false);
   const introOpacity = useRef(new Animated.Value(0)).current;
   const introTranslateY = useRef(new Animated.Value(-16)).current;
   const titleShift = useRef(new Animated.Value(12)).current;
@@ -449,10 +453,16 @@ const Support = () => {
             </Text>
           </Animated.View>
 
-          {/* Quick action chips (container kept; add QuickChip children if needed) */}
+          {/* Quick action chips */}
           <Animated.View
             style={[styles.chipRow, { transform: [{ translateY: chipsShift }] }]}
-          />
+          >
+            <QuickChip
+              icon={<BookOpen size={15} color={NAVY} />}
+              label="User Manual"
+              onPress={() => setManualOpen(true)}
+            />
+          </Animated.View>
         </Animated.View>
 
         {/* ── Section Label ── */}
@@ -480,6 +490,9 @@ const Support = () => {
           </Text>
         </View>
       </ScrollView>
+
+      {/* User manual popup */}
+      <UserManual visible={manualOpen} onClose={() => setManualOpen(false)} />
     </SafeAreaView>
   );
 };
@@ -490,8 +503,8 @@ export default Support;
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: PAGE_BG },
   // Added maxWidth and alignSelf to make it responsive on tablets
-  pageContent: { 
-    padding: 16, 
+  pageContent: {
+    padding: 16,
     paddingBottom: 40,
     maxWidth: 800,
     width: "100%",
@@ -561,7 +574,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
 
-  /* Quick chips (kept for future use; no chips rendered currently) */
+  /* Quick action chip — solid gold CTA matching the User Manual theme */
   chipRow: {
     flexDirection: "row",
     gap: 8,
@@ -571,18 +584,31 @@ const styles = StyleSheet.create({
   chip: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    paddingVertical: 8,
-    paddingHorizontal: 12,
-    borderRadius: 999,
-    backgroundColor: "rgba(255,255,255,0.08)",
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.14)",
+    gap: 10,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    borderRadius: 14,
+    backgroundColor: GOLD,
+    borderBottomWidth: 3,
+    borderBottomColor: GOLD_DARK,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.18,
+    shadowRadius: 10,
+    elevation: 4,
+  },
+  chipIconWrap: {
+    width: 26,
+    height: 26,
+    borderRadius: 8,
+    backgroundColor: "rgba(11,20,40,0.12)",
+    alignItems: "center",
+    justifyContent: "center",
   },
   chipText: {
-    color: "#fff",
-    fontSize: 12,
-    fontWeight: "700",
+    color: NAVY,
+    fontSize: 14,
+    fontWeight: "800",
     letterSpacing: 0.3,
   },
 

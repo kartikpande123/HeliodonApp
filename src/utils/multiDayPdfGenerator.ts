@@ -1,4 +1,3 @@
-// src/utils/multiDayPdfGenerator.ts
 import { Asset } from "expo-asset";
 import * as FileSystem from "expo-file-system/legacy";
 import * as Print from "expo-print";
@@ -108,7 +107,9 @@ export const generateMultiDayPDF = async (
             .page-container:last-child { page-break-after: auto; }
             .report-box { border: 1px solid #e2e8f0; border-radius: 12px; padding: 24px; background-color: #ffffff; height: 52%; display: flex; flex-direction: column; box-sizing: border-box; }
             .header { text-align: center; margin-bottom: 16px; border-bottom: 3px solid #f2b53a; padding-bottom: 12px; display: flex; align-items: center; justify-content: center; gap: 12px; }
-            .header img { width: 48px; height: 48px; object-fit: contain; }
+            .logo { width: 48px; height: 48px; flex-shrink: 0; background-repeat: no-repeat; background-position: center; background-size: contain; ${
+              logoBase64 ? `background-image: url('${logoBase64}');` : ""
+            } }
             .header h1 { color: #0b1428; margin: 0; font-size: 24px; font-weight: 900; }
             .header p { color: #64748b; margin: 4px 0 0 0; font-size: 13px; font-weight: 600; }
             .user-info { display: flex; justify-content: space-between; font-size: 13px; background: #f8fafc; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; border: 1px solid #e2e8f0; font-weight: 600; }
@@ -132,7 +133,7 @@ export const generateMultiDayPDF = async (
             <div class="page-container">
               <div class="report-box">
                 <div class="header">
-                  ${logoBase64 ? `<img src="${logoBase64}" />` : ""}
+                  ${logoBase64 ? `<div class="logo"></div>` : ""}
                   <div>
                     <h1>Heliodon Sim Report</h1>
                     <p>Generated on ${new Date().toLocaleDateString()}</p>

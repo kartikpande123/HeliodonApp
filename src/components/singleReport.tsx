@@ -174,6 +174,9 @@ const SingleReport = ({ result, calculating = false }: Props) => {
   const processAuthFlow = (list: ReportData[]) => {
     if (authDetails?.role === "student") {
       setPendingReportList(list);
+      // always start with empty fields: no prefill from a previous report
+      setStudentName("");
+      setStudentUsn("");
       setShowStudentModal(true);
     } else {
       executePDFGeneration(list);
@@ -304,7 +307,11 @@ const SingleReport = ({ result, calculating = false }: Props) => {
             <View style={s.modalActions}>
               <TouchableOpacity
                 style={s.modalCancel}
-                onPress={() => setShowStudentModal(false)}
+                onPress={() => {
+                  setShowStudentModal(false);
+                  setStudentName("");
+                  setStudentUsn("");
+                }}
               >
                 <Text style={s.modalCancelText}>Cancel</Text>
               </TouchableOpacity>
