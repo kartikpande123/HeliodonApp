@@ -31,6 +31,7 @@ import {
   Alert,
   Animated,
   Easing,
+  Keyboard,
   KeyboardAvoidingView,
   Linking,
   Modal,
@@ -69,6 +70,10 @@ const HEADERS = {
   Accept: "application/json",
   "User-Agent": "SunEmulationApp/1.0 (akswdev)",
 };
+
+// Hard limit for motor angles written to the database (0°–180° only).
+// Calculation and PDF report are NOT limited by this.
+const SEND_MAX_DEG = 180;
 
 type Suggestion = {
   label: string;
@@ -124,6 +129,35 @@ const compassDir = (az: number) => {
   return dirs[Math.round(az / 22.5) % 16];
 };
 
+// True only when a step's motor angles are within 0°–180°.
+const isStepSendable = (s: SimulationDay) => {
+  const arc = parseFloat(s.arcAngle);
+  const carriage = parseFloat(s.carriageAngle);
+  if (!isFinite(arc) || !isFinite(carriage)) return false;
+  return (
+    arc >= 0 && arc <= SEND_MAX_DEG && carriage >= 0 && carriage <= SEND_MAX_DEG
+  );
+};
+
+// True only when a SunResult's motor angles are within 0°–180°.
+const isResultSendable = (r: SunResult | null) => {
+  if (!r) return false;
+  const arc = parseFloat(r.arcAngle);
+  const carriage = parseFloat(r.carriageAngle);
+  if (!isFinite(arc) || !isFinite(carriage)) return false;
+  return (
+    arc >= 0 && arc <= SEND_MAX_DEG && carriage >= 0 && carriage <= SEND_MAX_DEG
+  );
+};
+
+// Index of the first step that can be sent to the database, or -1 if none.
+const firstSendableIndex = (steps: SimulationDay[]) => {
+  for (let i = 0; i < steps.length; i++) {
+    if (isStepSendable(steps[i])) return i;
+  }
+  return -1;
+};
+
 const renderTile = (
   icon: ReactNode,
   label: string,
@@ -165,6 +199,34 @@ export default function TimeSim() {
     null,
   );
 
+  // --- Keep the interval input visible above the keyboard ---
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const intervalY = useRef(0);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [intervalFocused, setIntervalFocused] = useState(false);
+
+  useEffect(() => {
+    const show = Keyboard.addListener("keyboardDidShow", (e) =>
+      setKeyboardHeight(e.endCoordinates.height),
+    );
+    const hide = Keyboard.addListener("keyboardDidHide", () =>
+      setKeyboardHeight(0),
+    );
+    return () => {
+      show.remove();
+      hide.remove();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!intervalFocused || keyboardHeight === 0) return;
+    // wait for the extra bottom padding to be laid out, then scroll
+    const id = setTimeout(() => {
+      scrollRef.current?.scrollTo({ y: intervalY.current, animated: true });
+    }, 100);
+    return () => clearTimeout(id);
+  }, [intervalFocused, keyboardHeight]);
+
   // --- Autocomplete ---
   const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
   const [showSugg, setShowSugg] = useState(false);
@@ -195,6 +257,11 @@ export default function TimeSim() {
   // --- Start button fill animation (0 - 100) ---
   const fillAnim = useRef(new Animated.Value(0)).current;
   const [fillPct, setFillPct] = useState(0);
+
+  // Guard against animation callbacks firing after unmount (fixes Android
+  // "Calculated frame index should never be lower than 0" crashes).
+  const mountedRef = useRef(true);
+  const activeAnimRef = useRef<Animated.CompositeAnimation | null>(null);
 
   const navBusy = isWritingDb || graphicPending;
 
@@ -227,33 +294,50 @@ export default function TimeSim() {
   // Keep the percentage text in sync with the animated fill
   useEffect(() => {
     const id = fillAnim.addListener(({ value }) => {
-      setFillPct(Math.round(value));
+      if (mountedRef.current) setFillPct(Math.round(value));
     });
     return () => fillAnim.removeListener(id);
   }, [fillAnim]);
 
-  // Smoothly move the fill to a target percentage
+  // Smoothly move the fill to a target percentage.
+  // useNativeDriver is FALSE (width can't use native driver anyway), and we
+  // guard against unmount + stop the active animation so no frame callback
+  // runs on a dead component.
   const animateFillTo = (to: number, duration = 220) =>
     new Promise<void>((resolve) => {
-      Animated.timing(fillAnim, {
+      if (!mountedRef.current) {
+        resolve();
+        return;
+      }
+      activeAnimRef.current?.stop();
+      const anim = Animated.timing(fillAnim, {
         toValue: to,
         duration,
         easing: Easing.out(Easing.quad),
-        useNativeDriver: false, // width can't use the native driver
-      }).start(() => resolve());
+        useNativeDriver: false,
+      });
+      activeAnimRef.current = anim;
+      anim.start(() => {
+        if (activeAnimRef.current === anim) activeAnimRef.current = null;
+        resolve();
+      });
     });
 
   const resetFill = () => {
+    activeAnimRef.current?.stop();
+    activeAnimRef.current = null;
     fillAnim.stopAnimation();
     fillAnim.setValue(0);
-    setFillPct(0);
+    if (mountedRef.current) setFillPct(0);
   };
 
   useEffect(() => {
+    mountedRef.current = true;
+
     (async () => {
       try {
         const sessionRaw = await AsyncStorage.getItem("@heliodon_session");
-        if (sessionRaw) {
+        if (sessionRaw && mountedRef.current) {
           const session = JSON.parse(sessionRaw);
           setAuthDetails({
             role: session.role || "student",
@@ -265,14 +349,17 @@ export default function TimeSim() {
 
     const deviceRef = ref(db, "device/online");
     const unsubscribe = onValue(deviceRef, (snapshot) => {
+      if (!mountedRef.current) return;
       setIsOnline(snapshot.val() === true);
       setDeviceLoading(false);
     });
-    return () => unsubscribe();
-  }, []);
 
-  useEffect(() => {
     return () => {
+      mountedRef.current = false;
+      unsubscribe();
+      activeAnimRef.current?.stop();
+      activeAnimRef.current = null;
+      fillAnim.stopAnimation();
       if (syncTimer.current) clearTimeout(syncTimer.current);
     };
   }, []);
@@ -284,7 +371,7 @@ export default function TimeSim() {
     const run = async () => {
       const token = ++syncToken.current;
       const tz = await getTimezone(lat, lon);
-      if (token !== syncToken.current) return;
+      if (token !== syncToken.current || !mountedRef.current) return;
       setSelectedTz(tz);
       if (!tz) return;
 
@@ -366,11 +453,11 @@ export default function TimeSim() {
             seen.add(x.label);
             return true;
           });
-        setSuggestions(list);
+        if (mountedRef.current) setSuggestions(list);
       } catch (e: any) {
-        if (e?.name !== "AbortError") setSuggestions([]);
+        if (e?.name !== "AbortError" && mountedRef.current) setSuggestions([]);
       } finally {
-        setSuggLoading(false);
+        if (mountedRef.current) setSuggLoading(false);
       }
     }, 300);
 
@@ -441,29 +528,40 @@ export default function TimeSim() {
     else if (pickerMode === "end") setEndTime(selected);
   };
 
-  // Same as MultiDaySimulation: write to Firebase + update the 3D view
+  // Writes the step's angles to Firebase ONLY if they are within 0°–180°.
+  // The UI/graph/result are always updated regardless, so the simulation
+  // and report still work for >180° steps.
   const updateHardwareAndUI = async (
     steps: SimulationDay[],
     results: SunResult[],
     index: number,
   ) => {
     const step = steps[index];
-    setIsWritingDb(true);
-    setGraphicPending(true); // cleared by ArcGraph's onRendered
+    const sendable = isStepSendable(step);
 
-    try {
-      await set(ref(db, "motor/current"), {
-        arcAngle: parseFloat(step.arcAngle),
-        carriageAngle: parseFloat(step.carriageAngle),
-        timestamp: new Date().toISOString(),
-      });
-    } catch (e) {
-      console.warn("Failed to write DB", e);
+    if (sendable) {
+      setIsWritingDb(true);
+      setGraphicPending(true); // cleared by ArcGraph's onRendered
+
+      try {
+        await set(ref(db, "motor/current"), {
+          arcAngle: parseFloat(step.arcAngle),
+          carriageAngle: parseFloat(step.carriageAngle),
+          timestamp: new Date().toISOString(),
+        });
+      } catch (e) {
+        console.warn("Failed to write DB", e);
+      }
+    } else {
+      // Out of 0°–180°: skip the DB write entirely, but still refresh the UI.
+      setGraphicPending(true);
     }
 
+    if (!mountedRef.current) return sendable;
     setCurrentResult(results[index]);
     setCurrentIndex(index);
     setIsWritingDb(false);
+    return sendable;
   };
 
   // Worst-case arc offset from centre (90°) among all steps.
@@ -488,23 +586,47 @@ export default function TimeSim() {
 
   const finishStart = async (steps: SimulationDay[], results: SunResult[]) => {
     try {
-      // Stage 3: send step 1 to the machine (80 → 100%)
+      // Find the first step that is actually within 0°–180° so the
+      // simulation starts from a sendable point instead of an invalid one.
+      const firstIdx = firstSendableIndex(steps);
+
+      // Stage 3: send the first valid step to the machine (80 → 100%)
       await animateFillTo(85, 150);
-      await updateHardwareAndUI(steps, results, 0);
+      if (firstIdx >= 0) {
+        await updateHardwareAndUI(steps, results, firstIdx);
+      } else {
+        // No step is sendable: don't write to DB at all, but still enter
+        // simulation mode so the user can review & generate the report.
+        setGraphicPending(true);
+        setCurrentResult(results[0]);
+        setCurrentIndex(0);
+        Alert.alert(
+          "Angle Out of Range",
+          `No step is within 0°–${SEND_MAX_DEG}°. The database was not updated. The report can still be generated.`,
+        );
+      }
       await animateFillTo(100, 200);
       await sleep(250); // let the user see the full bar
+
+      if (!mountedRef.current) return;
+
+      // Stop/clear the fill animation BEFORE switching to Simulation Mode
+      // so no frame callback fires during the mode switch.
+      resetFill();
 
       setSimSteps(steps);
       setSimResults(results);
       setIsSimulating(true);
     } catch (err: any) {
       setGraphicPending(false);
-      Alert.alert(
-        "Error",
-        `Could not start simulation: ${err?.message || "unknown error"}`,
-      );
+      if (mountedRef.current) {
+        Alert.alert(
+          "Error",
+          `Could not start simulation: ${err?.message || "unknown error"}`,
+        );
+      }
     } finally {
-      setStarting(false);
+      if (mountedRef.current) setStarting(false);
       resetFill();
     }
   };
@@ -603,8 +725,8 @@ export default function TimeSim() {
       if (maxArcOffset(steps) > 45) {
         pendingStart.current = { steps, results };
         await animateFillTo(80, 150);
-        setStarting(false);
         resetFill();
+        if (mountedRef.current) setStarting(false);
         setDegreeWarn(true);
         return;
       }
@@ -613,11 +735,13 @@ export default function TimeSim() {
       await finishStart(steps, results);
     } catch (err: any) {
       setGraphicPending(false);
-      Alert.alert(
-        "Error",
-        `Could not start simulation: ${err?.message || "unknown error"}`,
-      );
-      setStarting(false);
+      if (mountedRef.current) {
+        Alert.alert(
+          "Error",
+          `Could not start simulation: ${err?.message || "unknown error"}`,
+        );
+        setStarting(false);
+      }
       resetFill();
     }
   };
@@ -664,7 +788,7 @@ export default function TimeSim() {
     } catch (e) {
       Alert.alert("Error", "Could not send the machine to HOME.");
     }
-    setStopping(false);
+    if (mountedRef.current) setStopping(false);
 
     if (authDetails?.role === "student") {
       setStudentName("");
@@ -684,10 +808,13 @@ export default function TimeSim() {
     try {
       await generateTimeSimPDF(steps, { ...authDetails!, name, usn });
     } catch (e) {
-      setPdfBusy(false);
-      Alert.alert("Error", "Could not generate the PDF. Please try again.");
+      if (mountedRef.current) {
+        setPdfBusy(false);
+        Alert.alert("Error", "Could not generate the PDF. Please try again.");
+      }
       return;
     }
+    if (!mountedRef.current) return;
     setPdfBusy(false);
     setIsSimulating(false);
     setSimSteps([]);
@@ -727,7 +854,6 @@ export default function TimeSim() {
     setIsResetting(true);
     try {
       const timestamp = new Date().toISOString();
-      // One write for both: clears the emergency stop and sends the motors home
       await update(ref(db), {
         Emergency: { stop: false, timestamp },
         "motor/current": {
@@ -740,7 +866,7 @@ export default function TimeSim() {
     } catch (e) {
       Alert.alert("Error", "Failed to reset machine.");
     }
-    setIsResetting(false);
+    if (mountedRef.current) setIsResetting(false);
   };
 
   const openGoogleMaps = async () => {
@@ -765,6 +891,8 @@ export default function TimeSim() {
       currentIndex === simSteps.length - 1 || navBusy || stopping || pdfBusy;
     const isLast = currentIndex === simSteps.length - 1;
     const stopDisabled = !isLast || navBusy || stopping || pdfBusy;
+
+    const currentSendable = isResultSendable(currentResult);
 
     return (
       <ScrollView style={styles.page} contentContainerStyle={styles.content}>
@@ -804,6 +932,15 @@ export default function TimeSim() {
               <ActivityIndicator size="small" color={GOLD_DARK} />
               <Text style={styles.statusText}>
                 {isWritingDb ? "Sending to machine…" : "Updating graphic…"}
+              </Text>
+            </View>
+          )}
+
+          {!currentSendable && currentResult && (
+            <View style={locStyles.warn}>
+              <Text style={locStyles.warnText}>
+                Motor angle is outside 0°–{SEND_MAX_DEG}°. This step was NOT
+                sent to the machine. The report is still available.
               </Text>
             </View>
           )}
@@ -1036,8 +1173,12 @@ export default function TimeSim() {
 
   return (
     <ScrollView
+      ref={scrollRef}
       style={styles.page}
-      contentContainerStyle={styles.content}
+      contentContainerStyle={[
+        styles.content,
+        { paddingBottom: 16 + keyboardHeight },
+      ]}
       keyboardShouldPersistTaps="always"
     >
       <View style={styles.card}>
@@ -1237,25 +1378,33 @@ export default function TimeSim() {
           <Text style={styles.inputText}>{fmtTime(endTime)}</Text>
         </TouchableOpacity>
 
-        <Text style={styles.label}>Interval (minutes)</Text>
-        <View style={[styles.input, { marginBottom: 6 }]}>
-          <Timer size={16} color={GOLD_DARK} />
-          <TextInput
-            style={styles.intervalInput}
-            value={intervalStr}
-            onChangeText={(t) => setIntervalStr(t.replace(/[^0-9]/g, ""))}
-            keyboardType="number-pad"
-            placeholder="e.g. 60"
-            placeholderTextColor="#94a3b8"
-            maxLength={4}
-          />
+        <View
+          onLayout={(e) => {
+            intervalY.current = e.nativeEvent.layout.y;
+          }}
+        >
+          <Text style={styles.label}>Interval (minutes)</Text>
+          <View style={[styles.input, { marginBottom: 6 }]}>
+            <Timer size={16} color={GOLD_DARK} />
+            <TextInput
+              style={styles.intervalInput}
+              value={intervalStr}
+              onChangeText={(t) => setIntervalStr(t.replace(/[^0-9]/g, ""))}
+              onFocus={() => setIntervalFocused(true)}
+              onBlur={() => setIntervalFocused(false)}
+              keyboardType="number-pad"
+              placeholder="e.g. 60"
+              placeholderTextColor="#94a3b8"
+              maxLength={4}
+            />
+          </View>
+          <Text style={styles.stepsHint}>
+            {plannedSteps > 0
+              ? `${plannedSteps} calculation${plannedSteps > 1 ? "s" : ""} will be made`
+              : "Check start time, end time and interval"}
+            {plannedSteps > MAX_SIM_STEPS ? ` (max ${MAX_SIM_STEPS})` : ""}
+          </Text>
         </View>
-        <Text style={styles.stepsHint}>
-          {plannedSteps > 0
-            ? `${plannedSteps} calculation${plannedSteps > 1 ? "s" : ""} will be made`
-            : "Check start time, end time and interval"}
-          {plannedSteps > MAX_SIM_STEPS ? ` (max ${MAX_SIM_STEPS})` : ""}
-        </Text>
 
         {pickerMode && (
           <DateTimePicker

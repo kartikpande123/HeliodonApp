@@ -22,6 +22,7 @@ import {
   Sunrise,
   Sunset,
   Target,
+  X,
   XCircle,
 } from "lucide-react-native";
 import React, { useEffect, useMemo, useRef, useState } from "react";
@@ -74,10 +75,19 @@ const HEADERS = {
 
 const STEPS_PER_DEG = 100;
 
+// Hard limit for motor angles written to the database (0°–180° only).
+const SEND_MAX_DEG = 180;
+
+// 180° warning auto-dismiss time (exactly 10 seconds)
+const DEGREE_WARN_DISMISS_MS = 10000;
+
 // Send-status message timing
 const STATUS_FADE_IN_MS = 300;
 const STATUS_VISIBLE_MS = 5000;
 const STATUS_FADE_OUT_MS = 500;
+
+// 180° blocked-send error pill auto-dismiss (exactly 10 seconds)
+const STATUS_ERROR_VISIBLE_MS = 10000;
 
 // Day-length chart
 const ROWS = 144; // 10-minute rows
@@ -551,6 +561,39 @@ const LocationAndTime = () => {
   // ── Degree warning ──
   const [degreeWarn, setDegreeWarn] = useState(false);
 
+  // ── 180° inline warning visibility (auto-dismiss + manual X) ──
+  const [showResultWarn, setShowResultWarn] = useState(false);
+  const resultWarnTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearResultWarnTimer = () => {
+    if (resultWarnTimer.current) {
+      clearTimeout(resultWarnTimer.current);
+      resultWarnTimer.current = null;
+    }
+  };
+
+  const dismissResultWarn = () => {
+    clearResultWarnTimer();
+    setShowResultWarn(false);
+  };
+
+  const showResultWarnTemporarily = () => {
+    clearResultWarnTimer();
+    setShowResultWarn(true);
+    resultWarnTimer.current = setTimeout(() => {
+      setShowResultWarn(false);
+      resultWarnTimer.current = null;
+    }, DEGREE_WARN_DISMISS_MS);
+  };
+
+  // Clean up timer on unmount
+  useEffect(() => {
+    return () => {
+      clearResultWarnTimer();
+      statusAnim.current?.stop();
+    };
+  }, []);
+
   // ── Device status ──
   const [isOnline, setIsOnline] = useState(false);
   const [deviceLoading, setDeviceLoading] = useState(true);
@@ -594,6 +637,7 @@ const LocationAndTime = () => {
   const statusOpacity = useRef(new Animated.Value(0)).current;
   const statusShift = useRef(new Animated.Value(8)).current;
   const statusAnim = useRef<Animated.CompositeAnimation | null>(null);
+  const statusHideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ── Resolved location ──
   const [geo, setGeo] = useState<Geo | null>(null);
@@ -618,8 +662,15 @@ const LocationAndTime = () => {
     : place.trim();
 
   // ─── Send-status helpers ───────────────────────────────────────────────────
-  // Stops any running animation and removes the message immediately.
+  const clearStatusTimer = () => {
+    if (statusHideTimer.current) {
+      clearTimeout(statusHideTimer.current);
+      statusHideTimer.current = null;
+    }
+  };
+
   const clearStatus = () => {
+    clearStatusTimer();
     statusAnim.current?.stop();
     statusAnim.current = null;
     statusOpacity.setValue(0);
@@ -627,8 +678,13 @@ const LocationAndTime = () => {
     setSendStatus(null);
   };
 
-  // Fade + slide in; if autoHide, stay 5 s, then fade out and remove.
-  const showStatus = (status: SendStatus, autoHide: boolean) => {
+  // visibleMs: how long the pill stays before auto-fading (when autoHide = true)
+  const showStatus = (
+    status: SendStatus,
+    autoHide: boolean,
+    visibleMs: number = STATUS_VISIBLE_MS,
+  ) => {
+    clearStatusTimer();
     statusAnim.current?.stop();
     statusOpacity.setValue(0);
     statusShift.setValue(8);
@@ -652,7 +708,7 @@ const LocationAndTime = () => {
     const anim = autoHide
       ? Animated.sequence([
           fadeIn,
-          Animated.delay(STATUS_VISIBLE_MS),
+          Animated.delay(visibleMs),
           Animated.timing(statusOpacity, {
             toValue: 0,
             duration: STATUS_FADE_OUT_MS,
@@ -671,17 +727,7 @@ const LocationAndTime = () => {
     });
   };
 
-  // Stop animation on unmount
-  useEffect(() => {
-    return () => {
-      statusAnim.current?.stop();
-    };
-  }, []);
-
   // ─── API helpers ───────────────────────────────────────────────────────────
-  // Returns the IANA timezone of a coordinate, or null if it can't be found.
-  // FIX: retries once before giving up, so a single flaky request doesn't
-  // leave `geo` unset (which used to make the next Calculate reset the time).
   const getTimezone = async (
     lat: number,
     lon: number,
@@ -692,7 +738,6 @@ const LocationAndTime = () => {
         const data = await res.json();
         if (data?.timeZone) return data.timeZone as string;
       } catch {}
-      // backup source
       try {
         const res = await fetch(
           `${OPEN_METEO}?latitude=${lat}&longitude=${lon}&current=temperature_2m&timezone=auto`,
@@ -716,13 +761,9 @@ const LocationAndTime = () => {
     return `${lat.toFixed(4)}, ${lon.toFixed(4)}`;
   };
 
-  // Resolves the typed place / coordinates. The date and time are switched to
-  // the place's current local time ONLY when the physical location actually
-  // changed. Re-resolving the same place never touches the user's date/time.
   const resolveGeo = async (
     onError: (msg: string) => void,
   ): Promise<{ geo: Geo; now: Date | null } | null> => {
-    // FIX: read the ref (always current), not the stale `geo` from the closure
     const cur = geoRef.current;
     if (cur && cur.query === currentQuery) return { geo: cur, now: null };
 
@@ -787,15 +828,11 @@ const LocationAndTime = () => {
     }
     const g: Geo = { query: currentQuery, lat, lon, tz, displayName };
 
-    // FIX: re-read the ref AFTER the awaits; another resolve may have finished
-    // meanwhile and already set this same location.
     const sameLocation = isSameLocation(geoRef.current, lat, lon, tz);
     applyGeo(g);
 
-    // Same place → keep the date & time the user picked
     if (sameLocation) return { geo: g, now: null };
 
-    // Genuinely new place → jump to its current local time
     const now = nowInZone(tz);
     setDate(now);
     setTime(now);
@@ -826,7 +863,7 @@ const LocationAndTime = () => {
       }).format(d);
     };
 
-    setResult({
+    const nextResult: SunResult = {
       place: displayName.split(",").slice(0, 2).join(", "),
       lat: lat.toFixed(5),
       lon: lon.toFixed(5),
@@ -840,33 +877,37 @@ const LocationAndTime = () => {
       sunset: fmtTimeStr(times.sunset),
       isAboveHorizon: altitude > 0,
       utcISO: utc.toISOString(),
-    });
+    };
+
+    setResult(nextResult);
+
+    // If the new result exceeds 180°, show the inline warning for 10 s.
+    if (!canSendToDatabase(nextResult)) {
+      showResultWarnTemporarily();
+    } else {
+      dismissResultWarn();
+    }
   };
 
   const calculate = async () => {
     if (loading) return;
     setError("");
-    clearStatus(); // Clear previous send status
+    clearStatus();
     setShowSugg(false);
     setSuggestions([]);
     resetFill();
     setLoading(true);
-    await new Promise((r) => setTimeout(r, 0)); // let the button repaint
+    await new Promise((r) => setTimeout(r, 0));
 
     try {
-      // Stage 1: place + timezone lookup. The bar creeps up while we wait
-      // for the network (0 → ~55%).
       animateFillTo(55, 1800);
       const r = await resolveGeo(setError);
 
       if (r) {
-        // Stage 2: calculate (→ 65%)
         await animateFillTo(65, 150);
         runCompute(r.geo, r.now ?? date, r.now ?? time);
-
-        // Stage 3: finish (→ 100%)
         await animateFillTo(100, 250);
-        await sleep(250); // let the user see the full bar
+        await sleep(250);
       }
     } catch (e: any) {
       setError(`Calculation failed: ${e?.message || "unknown error"}`);
@@ -883,8 +924,37 @@ const LocationAndTime = () => {
   };
 
   // ─── Firebase Send ─────────────────────────────────────────────────────────
+  // True only when both motor angles are within the valid 0°–180° range.
+  const canSendToDatabase = (res: SunResult | null) => {
+    if (!res) return false;
+    const arc = parseFloat(res.arcAngle);
+    const carriage = parseFloat(res.carriageAngle);
+    if (!isFinite(arc) || !isFinite(carriage)) return false;
+    return (
+      arc >= 0 &&
+      arc <= SEND_MAX_DEG &&
+      carriage >= 0 &&
+      carriage <= SEND_MAX_DEG
+    );
+  };
+
   const doSend = async () => {
     if (!result || !isOnline) return;
+
+    // Hard guard: never write >180° (or <0°) values to Firebase.
+    if (!canSendToDatabase(result)) {
+      clearStatus();
+      showStatus(
+        {
+          type: "error",
+          msg: `Cannot send: angles must be 0°–${SEND_MAX_DEG}°. You can still generate the report.`,
+        },
+        true, // auto-hide
+        STATUS_ERROR_VISIBLE_MS, // after exactly 10s
+      );
+      showResultWarnTemporarily();
+      return;
+    }
 
     setSending(true);
     clearStatus();
@@ -895,13 +965,11 @@ const LocationAndTime = () => {
         carriageAngle: parseFloat(result.carriageAngle),
         timestamp: new Date().toISOString(),
       });
-      // success: animate in, stay 5 s, fade out
       showStatus(
         { type: "success", msg: "Sent to machine successfully." },
         true,
       );
     } catch (err: any) {
-      // error: animate in and stay until the next action
       showStatus({ type: "error", msg: `Send failed: ${err.message}` }, false);
     } finally {
       setSending(false);
@@ -911,9 +979,31 @@ const LocationAndTime = () => {
   const sendToMachine = async () => {
     if (!result || !isOnline) return;
 
-    // only the arc is limited: warn below 45° or above 135°
-    const arcOffset = Math.abs(parseFloat(result.arcAngle) - 90);
+    const arc = parseFloat(result.arcAngle);
+    const carriage = parseFloat(result.carriageAngle);
 
+    // Block anything outside 0°–180° before it can reach the database.
+    if (
+      arc < 0 ||
+      arc > SEND_MAX_DEG ||
+      carriage < 0 ||
+      carriage > SEND_MAX_DEG
+    ) {
+      clearStatus();
+      showStatus(
+        {
+          type: "error",
+          msg: `Cannot send: angles must be 0°–${SEND_MAX_DEG}°. You can still generate the report.`,
+        },
+        true, // auto-hide
+        STATUS_ERROR_VISIBLE_MS, // after exactly 10s
+      );
+      showResultWarnTemporarily();
+      return;
+    }
+
+    // Existing soft warning around the 45°–135° arc sweet spot.
+    const arcOffset = Math.abs(arc - 90);
     if (arcOffset > 45) {
       clearStatus();
       setDegreeWarn(true);
@@ -932,7 +1022,6 @@ const LocationAndTime = () => {
 
     try {
       const timestamp = new Date().toISOString();
-      // One write for both: clears the emergency stop and sends the motors home
       await update(ref(db), {
         Emergency: { stop: false, timestamp },
         "motor/current": {
@@ -1031,9 +1120,6 @@ const LocationAndTime = () => {
     };
   }, [place, showSugg]);
 
-  // Picking a suggestion switches date & time to that place's local time
-  // (Washington → Washington time, Tokyo → Tokyo time, ...), but only if it is
-  // a different location from the one already loaded.
   const pickSuggestion = async (sg: Suggestion) => {
     selectedRef.current = sg;
     setPlace(sg.label);
@@ -1041,10 +1127,8 @@ const LocationAndTime = () => {
     setSuggestions([]);
 
     const tz = await getTimezone(sg.lat, sg.lon);
-    // if lookup failed or user already chose something else, Calculate will resolve it
     if (!tz || selectedRef.current !== sg) return;
 
-    // FIX: don't reset the time when the same place is picked again
     const sameLocation = isSameLocation(geoRef.current, sg.lat, sg.lon, tz);
 
     applyGeo({
@@ -1062,8 +1146,6 @@ const LocationAndTime = () => {
     }
   };
 
-  // Lat/Long mode: once both values are valid, detect the timezone and
-  // switch date & time to that place's local time.
   useEffect(() => {
     if (!useCoords) return;
     const lat = parseFloat(latInput);
@@ -1099,10 +1181,8 @@ const LocationAndTime = () => {
     else if (picker === "time") setTime(selected);
   };
 
-  // "Use current date & time" → current time AT THE SELECTED PLACE
   const setNow = async () => {
     const r = await resolveGeo(() => {});
-    // FIX: use the ref instead of the stale `geo`
     const tz = r?.geo.tz ?? geoRef.current?.tz;
     const n = tz ? nowInZone(tz) : new Date();
     setDate(n);
@@ -1149,7 +1229,6 @@ const LocationAndTime = () => {
 
   const tzFmt = useMemo(() => (geo ? makeTzFmt(geo.tz) : null), [geo?.tz]);
 
-  // Band grid: recomputed only when location or year changes
   useEffect(() => {
     if (!chartReady || !geo || !tzFmt) return;
     setGrid(null);
@@ -1243,7 +1322,6 @@ const LocationAndTime = () => {
       setTime(t);
     },
     onCommit: (d: Date, t: Date) => {
-      // FIX: use the ref so the chart always commits against the latest geo
       const g = geoRef.current;
       if (g) runCompute(g, d, t);
     },
@@ -1289,7 +1367,7 @@ const LocationAndTime = () => {
       date.getDate(),
     );
     setDate(nd);
-    const g = geoRef.current; // FIX: ref instead of stale `geo`
+    const g = geoRef.current;
     if (g) runCompute(g, nd, time);
   };
 
@@ -1322,6 +1400,9 @@ const LocationAndTime = () => {
     extrapolate: "clamp",
   });
 
+  // Convenience: are the current result angles sendable?
+  const resultSendable = canSendToDatabase(result);
+
   return (
     <ScrollView
       style={styles.page}
@@ -1339,7 +1420,6 @@ const LocationAndTime = () => {
             <Text style={styles.titleText}>Location & Time</Text>
           </View>
 
-          {/* Input mode toggle */}
           <Segmented
             value={useCoords ? "coords" : "place"}
             onChange={(k) => setUseCoords(k === "coords")}
@@ -1357,7 +1437,6 @@ const LocationAndTime = () => {
             ]}
           />
 
-          {/* Place input + autocomplete */}
           {!useCoords && (
             <View style={styles.inputGroup}>
               <Text style={styles.label}>Place</Text>
@@ -1406,8 +1485,6 @@ const LocationAndTime = () => {
               {showSugg && suggestions.length > 0 && (
                 <View
                   style={styles.suggBox}
-                  // Claim the touch on the very first tap so the TextInput
-                  // blur / keyboard dismissal doesn't swallow it.
                   onStartShouldSetResponder={() => true}
                 >
                   {suggestions.map((sg, i) => (
@@ -1420,8 +1497,6 @@ const LocationAndTime = () => {
                         },
                       ]}
                       activeOpacity={0.7}
-                      // Fire immediately on touch-down so the item is
-                      // selected on the FIRST tap, regardless of focus state.
                       onPressIn={() => pickSuggestion(sg)}
                     >
                       <MapPin
@@ -1446,7 +1521,6 @@ const LocationAndTime = () => {
             </View>
           )}
 
-          {/* Coordinates input */}
           {useCoords && (
             <View>
               <View style={styles.row}>
@@ -1507,7 +1581,6 @@ const LocationAndTime = () => {
             </View>
           )}
 
-          {/* Date & Time: picker or day-length chart */}
           <Text style={[styles.label, { marginTop: 20 }]}>Date & Time</Text>
 
           <Segmented
@@ -1610,7 +1683,6 @@ const LocationAndTime = () => {
             </>
           ) : chartReady && geo ? (
             <Reveal>
-              {/* Readout + year controls */}
               <View style={styles.chartTop}>
                 <View style={styles.readout}>
                   <View style={styles.readoutItem}>
@@ -1639,7 +1711,6 @@ const LocationAndTime = () => {
                 </View>
               </View>
 
-              {/* Chart */}
               <View
                 style={styles.chartWrap}
                 onLayout={(e) => setChartW(e.nativeEvent.layout.width)}
@@ -1662,7 +1733,6 @@ const LocationAndTime = () => {
                           ) : null,
                         )}
 
-                      {/* month lines + labels */}
                       {months.map((m) => (
                         <React.Fragment key={m.label}>
                           <Line
@@ -1685,7 +1755,6 @@ const LocationAndTime = () => {
                         </React.Fragment>
                       ))}
 
-                      {/* hour lines + labels (every 3 h) */}
                       {Array.from({ length: 24 }, (_, h) => h).map((h) => {
                         const gy = M.top + (h / 24) * plotH;
                         return (
@@ -1715,7 +1784,6 @@ const LocationAndTime = () => {
 
                       {bandPaths && (
                         <>
-                          {/* crosshair */}
                           <Line
                             x1={selX}
                             y1={M.top}
@@ -1735,7 +1803,6 @@ const LocationAndTime = () => {
                             strokeDasharray="4,3"
                           />
 
-                          {/* sunrise / sunset markers */}
                           {sunTimes.map((m, i) => {
                             if (m === null) return null;
                             const my = M.top + (m / 1440) * plotH;
@@ -1763,7 +1830,6 @@ const LocationAndTime = () => {
                             );
                           })}
 
-                          {/* selected point */}
                           <Circle
                             cx={selX}
                             cy={selY}
@@ -1776,7 +1842,6 @@ const LocationAndTime = () => {
                       )}
                     </Svg>
 
-                    {/* transparent touch layer */}
                     <View
                       style={StyleSheet.absoluteFill}
                       {...pan.panHandlers}
@@ -1794,7 +1859,6 @@ const LocationAndTime = () => {
                 )}
               </View>
 
-              {/* Legend */}
               <View style={styles.legend}>
                 {(
                   [
@@ -1854,7 +1918,6 @@ const LocationAndTime = () => {
             </Reveal>
           )}
 
-          {/* Calculate: percentage colour-fill loading */}
           <PressScale
             style={styles.primaryButton}
             onPress={calculate}
@@ -1867,11 +1930,7 @@ const LocationAndTime = () => {
                 />
               </View>
             )}
-            {loading ? (
-              <RotateCw size={18} color={GOLD} />
-            ) : (
-              <RotateCw size={18} color={GOLD} />
-            )}
+            <RotateCw size={18} color={GOLD} />
             <Text style={styles.primaryButtonText} numberOfLines={1}>
               {loading ? `Calculating… ${fillPct}%` : "Calculate Position"}
             </Text>
@@ -1891,7 +1950,6 @@ const LocationAndTime = () => {
           </View>
           <ArcGraph result={result} />
 
-          {/* Device status */}
           <View style={styles.deviceRow}>
             <Text style={styles.deviceLabel}>Device Status</Text>
             {deviceLoading ? (
@@ -1934,7 +1992,6 @@ const LocationAndTime = () => {
             </View>
           )}
 
-          {/* Send */}
           <PressScale
             style={[
               styles.successButton,
@@ -1961,7 +2018,6 @@ const LocationAndTime = () => {
             )}
           </PressScale>
 
-          {/* Reset */}
           <PressScale
             style={[
               styles.resetButton,
@@ -2001,10 +2057,9 @@ const LocationAndTime = () => {
                 },
               ]}
             >
-              {sendStatus.type === "success" ? (
+              {/* Left-side icon removed for error pill; kept for success */}
+              {sendStatus.type === "success" && (
                 <CheckCircle2 size={16} color="#16a34a" />
-              ) : (
-                <XCircle size={16} color="#dc2626" />
               )}
               <Text
                 style={[
@@ -2012,20 +2067,28 @@ const LocationAndTime = () => {
                   {
                     color:
                       sendStatus.type === "success" ? "#15803d" : "#dc2626",
+                    flex: 1,
                   },
                 ]}
               >
                 {sendStatus.msg}
               </Text>
+              {/* Bigger, clearly-tappable X on the right */}
+              <TouchableOpacity
+                onPress={clearStatus}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                style={localStyles.closeBtn}
+                activeOpacity={0.7}
+              >
+                <X size={20} color="#dc2626" strokeWidth={2.6} />
+              </TouchableOpacity>
             </Animated.View>
           )}
 
-          {/* PDF report: Add to Report / Generate Report */}
           <SingleReport result={result} calculating={loading} />
         </View>
       </Reveal>
 
-      {/* ── Loading placeholder while first result is computed ── */}
       {loading && !result && (
         <View style={styles.card}>
           <View style={styles.cardAccent} />
@@ -2033,7 +2096,6 @@ const LocationAndTime = () => {
         </View>
       )}
 
-      {/* ── Card 3: Result details (same numbers as the website) ── */}
       {result && (
         <Reveal>
           <View style={styles.card}>
@@ -2068,6 +2130,25 @@ const LocationAndTime = () => {
               <View style={styles.warn}>
                 <Moon size={16} color="#92400e" />
                 <Text style={styles.warnText}>Sun is below the horizon.</Text>
+              </View>
+            )}
+
+            {!resultSendable && showResultWarn && (
+              <View style={styles.warn}>
+                <AlertTriangle size={16} color="#92400e" />
+                <Text style={[styles.warnText, { flex: 1 }]}>
+                  Motor angle is outside 0°–{SEND_MAX_DEG}°. Calculation and
+                  report are still available, but sending to the machine is
+                  blocked.
+                </Text>
+                <TouchableOpacity
+                  onPress={dismissResultWarn}
+                  hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                  style={localStyles.closeBtn}
+                  activeOpacity={0.7}
+                >
+                  <X size={20} color="#92400e" strokeWidth={2.6} />
+                </TouchableOpacity>
               </View>
             )}
 
@@ -2123,7 +2204,6 @@ const LocationAndTime = () => {
         </Reveal>
       )}
 
-      {/* ── Degree Warning Popup ── */}
       <DegreeWarning
         visible={degreeWarn}
         arcAngle={result ? parseFloat(result.arcAngle) : 0}
@@ -2135,7 +2215,6 @@ const LocationAndTime = () => {
         }}
       />
 
-      {/* ── Footer ── */}
       <Reveal delay={250} style={styles.footer}>
         <View style={styles.footerDivider} />
         <Text style={styles.footerText}>
@@ -2159,11 +2238,7 @@ const LocationAndTime = () => {
   );
 };
 
-// Local styles for the Calculate button fill (kept here so
-// LocationAndTimeStyles.ts does not need to change).
 const localStyles = StyleSheet.create({
-  // Clips the fill to the button's rounded corners without clipping the
-  // button's own shadow.
   calcFillClip: {
     position: "absolute",
     left: 0,
@@ -2173,13 +2248,22 @@ const localStyles = StyleSheet.create({
     borderRadius: 12,
     overflow: "hidden",
   },
-  // Translucent gold grows across the navy button; the gold text stays readable
   calcFill: {
     position: "absolute",
     left: 0,
     top: 0,
     bottom: 0,
     backgroundColor: "rgba(242,181,58,0.38)",
+  },
+  // Larger, obvious tappable X circle on the right of warning pills
+  closeBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "rgba(220,38,38,0.12)",
+    marginLeft: 6,
   },
 });
 

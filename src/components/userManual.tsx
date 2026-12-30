@@ -202,8 +202,17 @@ const SECTIONS: Section[] = [
         t: "ul",
         items: [
           "**Send to Machine** sends the arc and carriage angles to the physical machine. It only works when you have a result and the device is Online. A green message confirms success; a red message appears if it failed.",
-          "**Reset Machine** sends the machine back to HOME (0°).",
+          "**Reset Machine** sends the machine back to HOME (90° / 90°).",
           "If the device is Offline, both buttons are disabled.",
+        ],
+      },
+      { t: "h", text: "4.6  Angle Limits & Safety Warnings" },
+      {
+        t: "ul",
+        items: [
+          "**45° Soft Warning:** If the calculated Arc Angle is more than 45° away from the centre (90°) — i.e. below 45° or above 135° — a warning popup appears before sending to the machine. This gives you a chance to check the physical area is clear before the machine moves.",
+          "**0°–180° Hard Limit:** Both the Arc and Carriage motors are physically restricted to 0° to 180°. Any calculated value outside 0°–180° is still computed and can be added to a PDF report, but it will **not** be sent to the machine/database. A warning banner appears on the result card, and a red error message is shown if you try to send it.",
+          "**Machine Moving Popup:** When you press Send to Machine (or move the motors in Control), a popup appears showing the machine is moving. It stays visible until the machine physically reaches its target angle, then disappears automatically.",
         ],
       },
     ],
@@ -247,12 +256,20 @@ const SECTIONS: Section[] = [
           "**End & Save PDF** stays locked until you reach the last day. A hint under the button tells you which day that is.",
         ],
       },
-      { t: "h", text: "5.3  Ending the simulation" },
+      { t: "h", text: "5.3  Angle Limits in Multi-Day Simulation" },
+      {
+        t: "ul",
+        items: [
+          "**45° Warning:** If any day in the selected range has an Arc Angle more than 45° from centre (below 45° or above 135°), the 45° warning popup appears before the simulation starts.",
+          "**0°–180° Hard Limit:** The app automatically finds the **first day that is within 0°–180°** and starts from there. Any day whose angles exceed 180° is skipped when sending to the database (a yellow warning banner appears on that day), but all days are still included in the PDF report.",
+        ],
+      },
+      { t: "h", text: "5.4  Ending the simulation" },
       { t: "p", text: "On the last day, press **End & Save PDF**." },
       {
         t: "ol",
         items: [
-          "The machine automatically returns to HOME (0°).",
+          "The machine automatically returns to HOME (90° / 90°).",
           "Students are asked for their Name and USN (see section 8.2).",
           "One PDF containing every day (one page per day) is created and saved (see section 8.4).",
         ],
@@ -289,7 +306,7 @@ const SECTIONS: Section[] = [
       },
       {
         t: "p",
-        text: "The setup screen also has a **Reset Machine to HOME** button, which sends the machine to 0° / 0° without starting a simulation.",
+        text: "The setup screen also has a **Reset Machine to HOME** button, which sends the machine to 90° / 90° without starting a simulation.",
       },
       { t: "h", text: "6.2  During the simulation" },
       {
@@ -303,12 +320,20 @@ const SECTIONS: Section[] = [
           "**End & Save PDF** stays locked until you reach the last step. A hint under the button tells you which step that is.",
         ],
       },
-      { t: "h", text: "6.3  Ending the simulation" },
+      { t: "h", text: "6.3  Angle Limits in Time Simulation" },
+      {
+        t: "ul",
+        items: [
+          "**45° Warning:** If any step in the time range has an Arc Angle more than 45° from centre (below 45° or above 135°), the 45° warning popup appears before the simulation starts.",
+          "**0°–180° Hard Limit:** The app automatically finds the **first step within 0°–180°** and starts from there. Any step exceeding 180° is skipped for database/machine sending (a yellow warning appears on that step), but every step is still included in the PDF report.",
+        ],
+      },
+      { t: "h", text: "6.4  Ending the simulation" },
       { t: "p", text: "On the last step, press **End & Save PDF**." },
       {
         t: "ol",
         items: [
-          "The machine automatically returns to HOME (0°).",
+          "The machine automatically returns to HOME (90° / 90°).",
           "Students are asked for their Name and USN (see section 8.2).",
           "One PDF containing every step (one page per step) is created and saved (see section 8.4).",
         ],
@@ -361,7 +386,7 @@ const SECTIONS: Section[] = [
       },
       {
         t: "p",
-        text: "Until the data arrives you will see “Connecting to motors…”.",
+        text: "Until the data arrives you will see “Connecting to motors…”. ",
       },
       { t: "h", text: "7.3  Fan control (Cooling Unit)" },
       {
@@ -440,7 +465,7 @@ const SECTIONS: Section[] = [
       },
       {
         t: "tip",
-        text: "A multi-day simulation or a time simulation creates one PDF with one page per day or step.",
+        text: "A multi-day simulation or a time simulation creates one PDF with one page per day or step. Values above 180° are still included in the PDF even though they are not sent to the machine.",
       },
       { t: "h", text: "8.4  Saving the PDF" },
       {
@@ -463,8 +488,9 @@ const SECTIONS: Section[] = [
         items: [
           "**Step size:** choose 2°, 5° or 10°.",
           "**Movement:** use the arrows to move the Arc (up and down) and the Carriage (left and right).",
-          "**HOME:** the centre button sends the machine to its starting position (0° / 0°). The Reset button does the same.",
+          "**HOME:** the centre button sends the machine to its starting position (90° / 90°). The Reset button does the same.",
           "**Limits:** the motors are limited, in the app and physically, to 0° to 180°.",
+          "**Machine Moving Popup:** while the machine is moving to a new target, a popup is shown and stays visible until the target is reached.",
         ],
       },
     ],
@@ -499,7 +525,7 @@ const SECTIONS: Section[] = [
       {
         t: "ul",
         items: [
-          "It sits in the bottom navigation bar of the app.",
+          "It sits in the bottom navigation bar of the app (and in the header for admins).",
           "It stops all motors immediately.",
           "It does **not** return the machine to HOME. It stops it where it is.",
         ],
@@ -532,6 +558,8 @@ const SECTIONS: Section[] = [
           "Never force the motors by hand while the machine is powered on.",
           "The app blocks commands outside 0° to 180°, but always watch the machine while it moves, especially during a Multi-Day Simulation or Time Simulation.",
           "Keep hands and objects clear of the arc and carriage.",
+          "A **45° warning** is shown when the arc angle is near the edge of its safe range (below 45° or above 135°). Confirm the area is clear before proceeding.",
+          "While the machine is moving, a popup remains on screen until it reaches the target position — do not touch the mechanism during this time.",
           "Press **Emergency Stop** first if anything looks wrong.",
         ],
       },
@@ -556,6 +584,14 @@ const SECTIONS: Section[] = [
           [
             "Send to Machine is greyed out",
             "You need a calculated result and the device must be Online.",
+          ],
+          [
+            "“Cannot send: angles must be 0°–180°”",
+            "The calculated motor angle is outside 0°–180°. The machine cannot move beyond this limit. You can still generate the PDF report.",
+          ],
+          [
+            "“Motor angle is outside 0°–180°” banner",
+            "Calculation and report are still available, but sending to the machine is blocked for that result/day/step.",
           ],
           [
             "Start Simulation is greyed out",
@@ -609,7 +645,7 @@ const SECTIONS: Section[] = [
             "Civil, Nautical, Astronomical twilight",
             "Stages of darkness between day and full night, used for the colours in the Day chart.",
           ],
-          ["HOME", "The starting position of the machine (0° / 0°)."],
+          ["HOME", "The starting position of the machine (90° / 90°)."],
           [
             "USN / Reg No",
             "The student’s university seat or registration number.",
@@ -617,6 +653,18 @@ const SECTIONS: Section[] = [
           [
             "Time Simulation",
             "Stepping the machine through a range of times on a single day, at a fixed interval.",
+          ],
+          [
+            "45° Warning",
+            "A safety popup shown when the arc angle is more than 45° away from the 90° centre (i.e. below 45° or above 135°).",
+          ],
+          [
+            "0°–180° Limit",
+            "The physical range of the motors. Values outside this range are calculated for reports but are never sent to the machine/database.",
+          ],
+          [
+            "Machine Moving Popup",
+            "A popup that appears when the machine starts moving and stays visible until it reaches its target angle.",
           ],
         ],
       },

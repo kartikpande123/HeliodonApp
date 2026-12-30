@@ -70,6 +70,10 @@ const HEADERS = {
   "User-Agent": "SunEmulationApp/1.0 (akswdev)",
 };
 
+// Hard limit for motor angles written to the database (0°–180° only).
+// Calculation and PDF report are NOT limited by this.
+const SEND_MAX_DEG = 180;
+
 type Suggestion = {
   label: string;
   main: string;
@@ -114,6 +118,31 @@ const compassDir = (az: number) => {
   ];
   return dirs[Math.round(az / 22.5) % 16];
 };
+
+// True only when a single day's motor angles are within 0°–180°.
+const isDaySendable = (d: SimulationDay) => {
+  const arc = parseFloat(d.arcAngle);
+  const carriage = parseFloat(d.carriageAngle);
+  if (!isFinite(arc) || !isFinite(carriage)) return false;
+  return (
+    arc >= 0 && arc <= SEND_MAX_DEG && carriage >= 0 && carriage <= SEND_MAX_DEG
+  );
+};
+
+// True only when a SunResult's motor angles are within 0°–180°.
+const isResultSendable = (r: SunResult | null) => {
+  if (!r) return false;
+  const arc = parseFloat(r.arcAngle);
+  const carriage = parseFloat(r.carriageAngle);
+  if (!isFinite(arc) || !isFinite(carriage)) return false;
+  return (
+    arc >= 0 && arc <= SEND_MAX_DEG && carriage >= 0 && carriage <= SEND_MAX_DEG
+  );
+};
+
+// True only when ALL days are sendable to the database.
+const allDaysSendable = (days: SimulationDay[]) =>
+  days.length > 0 && days.every(isDaySendable);
 
 // Result tile (same look as LocationAndTime)
 const renderTile = (
@@ -430,12 +459,29 @@ export default function MultiDaySimulation() {
     else if (pickerMode === "time") setSimTime(selected);
   };
 
+  // Writes the day's angles to Firebase ONLY if they are within 0°–180°.
+  // Returns true if the write happened (or was skipped), false only on hard error.
   const updateHardwareAndUI = async (
     days: SimulationDay[],
     results: SunResult[],
     index: number,
   ) => {
     const day = days[index];
+
+    // Hard guard: never write >180° (or <0°) values to the database.
+    if (!isDaySendable(day)) {
+      Alert.alert(
+        "Angle Out of Range",
+        `Day ${index + 1} has motor angles outside 0°–${SEND_MAX_DEG}° (Arc ${day.arcAngle}°, Carriage ${day.carriageAngle}°). ` +
+          `The database was not updated. The simulation and report are still available.`,
+      );
+      // Still show the result in the UI (graph + details), just don't write DB.
+      setCurrentResult(results[index]);
+      setCurrentIndex(index);
+      setGraphicPending(false);
+      return false;
+    }
+
     setIsWritingDb(true);
     setGraphicPending(true); // cleared by ArcGraph's onRendered
 
@@ -453,6 +499,7 @@ export default function MultiDaySimulation() {
     setCurrentResult(results[index]);
     setCurrentIndex(index);
     setIsWritingDb(false);
+    return true;
   };
 
   // Worst-case arc offset from centre (90°) among all simulated days.
@@ -765,6 +812,8 @@ export default function MultiDaySimulation() {
     // End & Save PDF is only enabled once the user reaches the final day
     const stopDisabled = !isLastDay || navBusy || stopping || pdfBusy;
 
+    const currentSendable = isResultSendable(currentResult);
+
     return (
       <ScrollView style={styles.page} contentContainerStyle={styles.content}>
         <View style={styles.card}>
@@ -800,6 +849,15 @@ export default function MultiDaySimulation() {
               <ActivityIndicator size="small" color={GOLD_DARK} />
               <Text style={styles.statusText}>
                 {isWritingDb ? "Sending to machine…" : "Updating graphic…"}
+              </Text>
+            </View>
+          )}
+
+          {!currentSendable && currentResult && (
+            <View style={locStyles.warn}>
+              <Text style={locStyles.warnText}>
+                Motor angle is outside 0°–{SEND_MAX_DEG}°. This day was NOT sent
+                to the machine. The report is still available.
               </Text>
             </View>
           )}
