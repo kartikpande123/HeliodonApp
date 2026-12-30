@@ -1,7 +1,7 @@
 import DateTimePicker, {
   DateTimePickerEvent,
 } from "@react-native-community/datetimepicker";
-import { onValue, ref, set } from "firebase/database";
+import { onValue, ref, set, update } from "firebase/database";
 import {
   AlertTriangle,
   Calendar,
@@ -50,6 +50,7 @@ import Svg, {
 } from "react-native-svg";
 import { db } from "../db/firebase"; // Adjust path if necessary
 import ArcGraph, { SunResult } from "./ArcGraph";
+import DegreeWarning from "./DegreeWarning";
 import {
   DANGER,
   GOLD,
@@ -331,12 +332,7 @@ type Geo = {
 type SendStatus = { type: "success" | "error"; msg: string };
 
 // FIX: true when two resolved locations are the same physical place
-const isSameLocation = (
-  a: Geo | null,
-  lat: number,
-  lon: number,
-  tz: string,
-) =>
+const isSameLocation = (a: Geo | null, lat: number, lon: number, tz: string) =>
   !!a &&
   a.tz === tz &&
   Math.abs(a.lat - lat) < 1e-4 &&
@@ -551,6 +547,9 @@ const LocationAndTime = () => {
   const [sending, setSending] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [sendStatus, setSendStatus] = useState<SendStatus | null>(null);
+
+  // ── Degree warning ──
+  const [degreeWarn, setDegreeWarn] = useState(false);
 
   // ── Device status ──
   const [isOnline, setIsOnline] = useState(false);
@@ -884,7 +883,7 @@ const LocationAndTime = () => {
   };
 
   // ─── Firebase Send ─────────────────────────────────────────────────────────
-  const sendToMachine = async () => {
+  const doSend = async () => {
     if (!result || !isOnline) return;
 
     setSending(true);
@@ -909,6 +908,21 @@ const LocationAndTime = () => {
     }
   };
 
+  const sendToMachine = async () => {
+    if (!result || !isOnline) return;
+
+    // only the arc is limited: warn below 45° or above 135°
+    const arcOffset = Math.abs(parseFloat(result.arcAngle) - 90);
+
+    if (arcOffset > 45) {
+      clearStatus();
+      setDegreeWarn(true);
+      return;
+    }
+
+    await doSend();
+  };
+
   // ─── Firebase Reset ────────────────────────────────────────────────────────
   const resetMachine = async () => {
     if (!isOnline) return;
@@ -917,10 +931,15 @@ const LocationAndTime = () => {
     clearStatus();
 
     try {
-      await set(ref(db, "motor/current"), {
-        arcAngle: "HOME",
-        carriageAngle: "HOME",
-        timestamp: new Date().toISOString(),
+      const timestamp = new Date().toISOString();
+      // One write for both: clears the emergency stop and sends the motors home
+      await update(ref(db), {
+        Emergency: { stop: false, timestamp },
+        "motor/current": {
+          arcAngle: "HOME",
+          carriageAngle: "HOME",
+          timestamp,
+        },
       });
       showStatus({ type: "success", msg: "Machine reset successfully." }, true);
     } catch (err: any) {
@@ -1842,10 +1861,7 @@ const LocationAndTime = () => {
             disabled={loading}
           >
             {loading && (
-              <View
-                pointerEvents="none"
-                style={localStyles.calcFillClip}
-              >
+              <View pointerEvents="none" style={localStyles.calcFillClip}>
                 <Animated.View
                   style={[localStyles.calcFill, { width: fillWidth }]}
                 />
@@ -2106,6 +2122,18 @@ const LocationAndTime = () => {
           </View>
         </Reveal>
       )}
+
+      {/* ── Degree Warning Popup ── */}
+      <DegreeWarning
+        visible={degreeWarn}
+        arcAngle={result ? parseFloat(result.arcAngle) : 0}
+        carriageAngle={result ? parseFloat(result.carriageAngle) : 0}
+        onCancel={() => setDegreeWarn(false)}
+        onConfirm={async () => {
+          setDegreeWarn(false);
+          await doSend();
+        }}
+      />
 
       {/* ── Footer ── */}
       <Reveal delay={250} style={styles.footer}>

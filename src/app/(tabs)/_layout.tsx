@@ -1,12 +1,10 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Redirect, Tabs, useRouter } from "expo-router";
-import { onValue, ref, set } from "firebase/database";
 import {
   Calculator,
   Cpu,
   Gamepad2,
   LogOut,
-  ShieldAlert,
   SlidersHorizontal,
   Users,
 } from "lucide-react-native";
@@ -24,14 +22,15 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import logo from "../../../assets/images/logo.png";
-import { db } from "../../db/firebase"; // same path the Control screen uses
+import StartupChecklist, {
+  CHECKLIST_KEY,
+} from "../../components/StartupChecklist";
 
 const HEADER_BG = "#0f1b33";
 const TABBAR_BG = "#0b1426";
 const GOLD = "#f5b942";
 const INACTIVE = "#6b7a99";
 const BRAND_BASE = "#e8f0ff";
-const STOP_RED = "#dc2626";
 
 const TabIcon = ({ Icon, color, focused }: any) => (
   <View style={styles.iconWrap}>
@@ -343,7 +342,8 @@ const LogoutButton = () => {
 
   const handleLogout = async () => {
     try {
-      await AsyncStorage.removeItem("@heliodon_session");
+      // also clear the checklist flag so the next login shows the popup again
+      await AsyncStorage.multiRemove(["@heliodon_session", CHECKLIST_KEY]);
       router.replace("/login");
     } catch (error) {
       console.error("Failed to logout:", error);
@@ -370,12 +370,14 @@ const LogoutButton = () => {
 };
 
 const CalculationHeader = () => (
-  <View style={styles.headerRow}>
-    <HeaderBrand />
-    <View style={styles.animationSlot}>
-      <SunriseAnimation />
+  <View style={styles.calcHeader}>
+    <View style={styles.headerRow}>
+      <HeaderBrand />
+      <View style={styles.animationSlot}>
+        <SunriseAnimation />
+      </View>
+      <LogoutButton />
     </View>
-    <LogoutButton />
   </View>
 );
 
@@ -386,7 +388,6 @@ export default function TabsLayout() {
   const insets = useSafeAreaInsets();
   const [isCheckingAuth, setIsCheckingAuth] = useState(true);
   const [session, setSession] = useState<{ username: string; role: string } | null>(null);
-  const [isOnline, setIsOnline] = useState(false);
 
   useEffect(() => {
     const checkSession = async () => {
@@ -402,14 +403,6 @@ export default function TabsLayout() {
       }
     };
     checkSession();
-  }, []);
-
-  // Device online status (used to enable the student Emergency Stop tab)
-  useEffect(() => {
-    const unsubscribe = onValue(ref(db, "device/online"), (snapshot) => {
-      setIsOnline(snapshot.val() === true);
-    });
-    return () => unsubscribe();
   }, []);
 
   // 1. Show loading while checking
@@ -436,139 +429,106 @@ export default function TabsLayout() {
   // Determine role
   const isAdmin = session.role === "admin";
 
-  // Emergency stop (same write as the Control screen)
-  const triggerEmergencyStop = async () => {
-    try {
-      await set(ref(db, "Emergency"), {
-        stop: true,
-        timestamp: new Date().toISOString(),
-      });
-      Alert.alert("Emergency Stop", "All motors have been halted immediately.");
-    } catch (error) {
-      console.error("Failed to trigger emergency stop:", error);
-      Alert.alert("Error", "Could not send emergency stop signal.");
-    }
-  };
-
-  const confirmEmergencyStop = () =>
-    Alert.alert(
-      "EMERGENCY STOP",
-      "Are you sure you want to immediately halt all motor operations?",
-      [
-        { text: "Cancel", style: "cancel" },
-        { text: "STOP NOW", style: "destructive", onPress: triggerEmergencyStop },
-      ],
-    );
-
   // 3. Render tabs with role-based visibility
   return (
-    <Tabs
-      screenOptions={{
-        headerShown: true,
-        headerTitleAlign: "left",
-        headerStyle: styles.header,
-        headerShadowVisible: false,
-        headerTitleStyle: styles.headerTitle,
-        headerTintColor: "#ffffff",
-        tabBarActiveTintColor: GOLD,
-        tabBarInactiveTintColor: INACTIVE,
-        tabBarLabelStyle: styles.tabLabel,
-        tabBarStyle: [
-          styles.tabBar,
-          { height: 66 + insets.bottom, paddingBottom: insets.bottom + 6 },
-        ],
-        tabBarHideOnKeyboard: true,
-        // @ts-ignore
-        animation: "fade",
-      }}
-    >
-      {/* TAB 1: CALCULATION (Visible to Everyone) */}
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: "Calculation",
-          headerTitle: () => <CalculationHeader />,
-          headerTitleAlign: "center",
-          headerRight: () => null,
-          headerLeft: () => null,
-          tabBarIcon: ({ color, focused }) => (
-            <TabIcon Icon={Calculator} color={color} focused={focused} />
-          ),
-        }}
-      />
+    <>
+      {/* Startup checklist popup: shows once after each login */}
+      <StartupChecklist />
 
-      {/* TAB 2: DEVICE INFO (Admin Only) */}
-      <Tabs.Screen
-        name="device"
-        options={{
-          title: "Device Info",
-          headerTitle: () => <TabHeaderTitle Icon={Cpu} title="Device Info" />,
-          // If not admin, hide the tab completely
-          href: isAdmin ? undefined : null,
-          tabBarIcon: ({ color, focused }) => (
-            <TabIcon Icon={Cpu} color={color} focused={focused} />
-          ),
+      <Tabs
+        screenOptions={{
+          headerShown: true,
+          headerTitleAlign: "left",
+          headerStyle: styles.header,
+          headerShadowVisible: false,
+          headerTitleStyle: styles.headerTitle,
+          headerTintColor: "#ffffff",
+          tabBarActiveTintColor: GOLD,
+          tabBarInactiveTintColor: INACTIVE,
+          tabBarLabelStyle: styles.tabLabel,
+          tabBarStyle: [
+            styles.tabBar,
+            { height: 66 + insets.bottom, paddingBottom: insets.bottom + 6 },
+          ],
+          tabBarHideOnKeyboard: true,
+          // @ts-ignore
+          animation: "fade",
         }}
-      />
+      >
+        {/* TAB 1: CALCULATION (Visible to Everyone) */}
+        <Tabs.Screen
+          name="index"
+          options={{
+            title: "Calculation",
+            headerTitle: () => <CalculationHeader />,
+            headerTitleAlign: "center",
+            headerRight: () => null,
+            headerLeft: () => null,
+            tabBarIcon: ({ color, focused }) => (
+              <TabIcon Icon={Calculator} color={color} focused={focused} />
+            ),
+          }}
+        />
 
-      {/* TAB 3: CALIBRATION (Admin Only) */}
-      <Tabs.Screen
-        name="calibration"
-        options={{
-          title: "Calibration",
-          headerTitle: () => (
-            <TabHeaderTitle Icon={SlidersHorizontal} title="Calibration" />
-          ),
-          href: isAdmin ? undefined : null,
-          tabBarIcon: ({ color, focused }) => (
-            <TabIcon Icon={SlidersHorizontal} color={color} focused={focused} />
-          ),
-        }}
-      />
+        {/* TAB 2: DEVICE INFO (Admin Only) */}
+        <Tabs.Screen
+          name="device"
+          options={{
+            title: "Device Info",
+            headerTitle: () => (
+              <TabHeaderTitle Icon={Cpu} title="Device Info" />
+            ),
+            // If not admin, hide the tab completely
+            href: isAdmin ? undefined : null,
+            tabBarIcon: ({ color, focused }) => (
+              <TabIcon Icon={Cpu} color={color} focused={focused} />
+            ),
+          }}
+        />
 
-      {/* TAB 4: CONTROL (Admin) / EMERGENCY STOP button (Student)
-          Students see a red STOP button here (between Calculation and
-          Support). It never navigates; it only triggers the emergency stop. */}
-      <Tabs.Screen
-        name="control"
-        options={{
-          title: isAdmin ? "Control" : "Emergency Stop",
-          headerTitle: () => <TabHeaderTitle Icon={Gamepad2} title="Control" />,
-          tabBarIcon: ({ color, focused }) => (
-            <TabIcon Icon={Gamepad2} color={color} focused={focused} />
-          ),
-          tabBarButton: isAdmin
-            ? undefined
-            : () => (
-                <View style={styles.stopItem}>
-                  <TouchableOpacity
-                    style={[styles.stopBtn, !isOnline && styles.stopBtnOff]}
-                    onPress={confirmEmergencyStop}
-                    disabled={!isOnline}
-                    activeOpacity={0.8}
-                  >
-                    <ShieldAlert size={18} color="#ffffff" strokeWidth={2.4} />
-                    <Text style={styles.stopText} numberOfLines={1}>
-                      Emergency Stop
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              ),
-        }}
-      />
+        {/* TAB 3: CALIBRATION (Admin Only) */}
+        <Tabs.Screen
+          name="calibration"
+          options={{
+            title: "Calibration",
+            headerTitle: () => (
+              <TabHeaderTitle Icon={SlidersHorizontal} title="Calibration" />
+            ),
+            href: isAdmin ? undefined : null,
+            tabBarIcon: ({ color, focused }) => (
+              <TabIcon Icon={SlidersHorizontal} color={color} focused={focused} />
+            ),
+          }}
+        />
 
-      {/* TAB 5: SUPPORT (Visible to Everyone) */}
-      <Tabs.Screen
-        name="support"
-        options={{
-          title: "Support",
-          headerTitle: () => <TabHeaderTitle Icon={Users} title="Support" />,
-          tabBarIcon: ({ color, focused }) => (
-            <TabIcon Icon={Users} color={color} focused={focused} />
-          ),
-        }}
-      />
-    </Tabs>
+        {/* TAB 4: CONTROL (Admin Only) */}
+        <Tabs.Screen
+          name="control"
+          options={{
+            title: "Control",
+            headerTitle: () => (
+              <TabHeaderTitle Icon={Gamepad2} title="Control" />
+            ),
+            href: isAdmin ? undefined : null,
+            tabBarIcon: ({ color, focused }) => (
+              <TabIcon Icon={Gamepad2} color={color} focused={focused} />
+            ),
+          }}
+        />
+
+        {/* TAB 5: SUPPORT (Visible to Everyone) */}
+        <Tabs.Screen
+          name="support"
+          options={{
+            title: "Support",
+            headerTitle: () => <TabHeaderTitle Icon={Users} title="Support" />,
+            tabBarIcon: ({ color, focused }) => (
+              <TabIcon Icon={Users} color={color} focused={focused} />
+            ),
+          }}
+        />
+      </Tabs>
+    </>
   );
 }
 
@@ -604,6 +564,7 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "rgba(245,185,66,0.55)",
   },
+  calcHeader: { width: "100%", alignItems: "flex-start", gap: 2 },
   headerRow: {
     width: "100%",
     flexDirection: "row",
@@ -770,35 +731,4 @@ const styles = StyleSheet.create({
     justifyContent: "center",
   },
   iconPillActive: { backgroundColor: "rgba(245,185,66,0.14)" },
-  // Student Emergency Stop tab button
-  // paddingBottom lifts the button above the other tabs' level
-  stopItem: {
-    flex: 1,
-    alignItems: "center",
-    justifyContent: "flex-start",
-    paddingBottom: 12,
-  },
-  stopBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 5,
-    borderRadius: 14,
-    alignItems: "center",
-    justifyContent: "center",
-    backgroundColor: STOP_RED,
-    borderWidth: 2,
-    borderColor: "#f87171",
-    shadowColor: STOP_RED,
-    shadowOffset: { width: 0, height: 0 },
-    shadowOpacity: 0.7,
-    shadowRadius: 8,
-    elevation: 6,
-  },
-  stopBtnOff: { opacity: 0.4 },
-  stopText: {
-    marginTop: 2,
-    fontSize: 10,
-    fontWeight: "900",
-    letterSpacing: 0.4,
-    color: "#ffffff",
-  },
 });

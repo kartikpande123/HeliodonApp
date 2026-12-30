@@ -3,7 +3,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import DateTimePicker, {
   DateTimePickerEvent,
 } from "@react-native-community/datetimepicker";
-import { onValue, ref, set } from "firebase/database";
+import { onValue, ref, set, update } from "firebase/database";
 import {
   Calendar,
   ChevronDown,
@@ -50,6 +50,7 @@ import {
 } from "../utils/multiDayPdfGenerator";
 import { computeSunResult, getTimezone, nowInZone } from "../utils/solarMath";
 import ArcGraph, { SunResult } from "./ArcGraph";
+import DegreeWarning from "./DegreeWarning";
 import {
   BORDER,
   DANGER,
@@ -168,6 +169,9 @@ export default function MultiDaySimulation() {
   const [currentResult, setCurrentResult] = useState<SunResult | null>(null);
   const [isWritingDb, setIsWritingDb] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
+
+  // --- Degree warning ---
+  const [degreeWarn, setDegreeWarn] = useState(false);
 
   // --- Loading states ---
   const [starting, setStarting] = useState(false);
@@ -451,6 +455,50 @@ export default function MultiDaySimulation() {
     setIsWritingDb(false);
   };
 
+  // Worst-case arc offset from centre (90°) among all simulated days.
+  // Used to decide whether the DegreeWarning popup should be shown.
+  const maxArcOffset = (days: SimulationDay[]) =>
+    days.reduce((max, d) => {
+      const off = Math.abs(parseFloat(d.arcAngle) - 90);
+      return off > max ? off : max;
+    }, 0);
+
+  // Worst-case arc angle value (the one furthest from 90°) — shown in the popup.
+  const worstArcAngle = (days: SimulationDay[]) =>
+    days.reduce((worst, d) => {
+      const cur = parseFloat(d.arcAngle);
+      return Math.abs(cur - 90) > Math.abs(worst - 90) ? cur : worst;
+    }, 90);
+
+  // Stored between the warning and the confirm so we don't recompute.
+  const pendingStart = useRef<{
+    days: SimulationDay[];
+    results: SunResult[];
+  } | null>(null);
+
+  const finishStart = async (days: SimulationDay[], results: SunResult[]) => {
+    try {
+      // Stage 3: send day 1 to the machine (80 → 100%)
+      await animateFillTo(85, 150);
+      await updateHardwareAndUI(days, results, 0);
+      await animateFillTo(100, 200);
+      await sleep(250); // let the user see the full bar
+
+      setSimDays(days);
+      setSimResults(results);
+      setIsSimulating(true);
+    } catch (err: any) {
+      setGraphicPending(false);
+      Alert.alert(
+        "Error",
+        `Could not start simulation: ${err?.message || "unknown error"}`,
+      );
+    } finally {
+      setStarting(false);
+      resetFill();
+    }
+  };
+
   const startSimulation = async () => {
     if (starting) return;
 
@@ -544,25 +592,47 @@ export default function MultiDaySimulation() {
         await animateFillTo(20 + (done / diffDays) * 60, stepMs);
       }
 
-      // Stage 3: send day 1 to the machine (80 → 100%)
-      await animateFillTo(85, 150);
-      await updateHardwareAndUI(days, results, 0);
-      await animateFillTo(100, 200);
-      await sleep(250); // let the user see the full bar
+      // Stage 2.5: if ANY day's arc goes more than 45° from centre,
+      // show the DegreeWarning once and wait for the user to proceed.
+      if (maxArcOffset(days) > 45) {
+        pendingStart.current = { days, results };
+        await animateFillTo(80, 150);
+        setStarting(false);
+        resetFill();
+        setDegreeWarn(true);
+        return;
+      }
 
-      setSimDays(days);
-      setSimResults(results);
-      setIsSimulating(true);
+      // No warning needed — finish immediately.
+      await finishStart(days, results);
     } catch (err: any) {
       setGraphicPending(false);
       Alert.alert(
         "Error",
         `Could not start simulation: ${err?.message || "unknown error"}`,
       );
-    } finally {
       setStarting(false);
       resetFill();
     }
+  };
+
+  // Called from DegreeWarning's "Area is clear, proceed"
+  const confirmDegreeStart = async () => {
+    setDegreeWarn(false);
+    const pending = pendingStart.current;
+    pendingStart.current = null;
+    if (!pending) return;
+
+    setStarting(true);
+    await new Promise((r) => setTimeout(r, 0));
+    resetFill();
+    await finishStart(pending.days, pending.results);
+  };
+
+  // Called from DegreeWarning's Cancel
+  const cancelDegreeStart = () => {
+    setDegreeWarn(false);
+    pendingStart.current = null;
   };
 
   const handleNext = () => {
@@ -643,12 +713,24 @@ export default function MultiDaySimulation() {
 
   const resetMachine = async () => {
     if (isResetting || starting) return;
+    if (!isOnline) {
+      Alert.alert(
+        "Device Offline",
+        "Reset is available when the device is online.",
+      );
+      return;
+    }
     setIsResetting(true);
     try {
-      await set(ref(db, "motor/current"), {
-        arcAngle: "HOME",
-        carriageAngle: "HOME",
-        timestamp: new Date().toISOString(),
+      const timestamp = new Date().toISOString();
+      // One write for both: clears the emergency stop and sends the motors home
+      await update(ref(db), {
+        Emergency: { stop: false, timestamp },
+        "motor/current": {
+          arcAngle: "HOME",
+          carriageAngle: "HOME",
+          timestamp,
+        },
       });
       Alert.alert("Reset", "Machine has been sent to HOME.");
     } catch (e) {
@@ -918,6 +1000,14 @@ export default function MultiDaySimulation() {
             </View>
           </KeyboardAvoidingView>
         </Modal>
+
+        {/* Degree Warning Popup (safety net in case state survives) */}
+        <DegreeWarning
+          visible={degreeWarn}
+          arcAngle={worstArcAngle(simDays)}
+          onCancel={cancelDegreeStart}
+          onConfirm={confirmDegreeStart}
+        />
       </ScrollView>
     );
   }
@@ -1186,9 +1276,7 @@ export default function MultiDaySimulation() {
           ) : (
             <Play size={18} color={startDimmed ? MUTED : NAVY} />
           )}
-          <Text
-            style={[styles.startBtnText, startDimmed && { color: MUTED }]}
-          >
+          <Text style={[styles.startBtnText, startDimmed && { color: MUTED }]}>
             {starting ? `Starting… ${fillPct}%` : "Start Simulation"}
           </Text>
         </TouchableOpacity>
@@ -1208,10 +1296,20 @@ export default function MultiDaySimulation() {
             <RotateCcw size={16} color={NAVY} />
           )}
           <Text style={styles.resetBtnText}>
-            {isResetting ? "Resetting..." : "Reset Machine to HOME"}
+            {isResetting ? "Resetting..." : "Reset Machine"}
           </Text>
         </TouchableOpacity>
       </View>
+
+      {/* Degree Warning Popup */}
+      <DegreeWarning
+        visible={degreeWarn}
+        arcAngle={
+          pendingStart.current ? worstArcAngle(pendingStart.current.days) : 90
+        }
+        onCancel={cancelDegreeStart}
+        onConfirm={confirmDegreeStart}
+      />
     </ScrollView>
   );
 }

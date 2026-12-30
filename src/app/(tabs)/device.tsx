@@ -14,7 +14,7 @@ import {
   Wind,
   Zap,
 } from "lucide-react-native";
-import React, { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -26,8 +26,8 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import Svg, { Path } from "react-native-svg";
 import { SafeAreaView } from "react-native-safe-area-context";
+import Svg, { Path } from "react-native-svg";
 import { db } from "../../db/firebase"; // Adjust path if needed
 
 // ─── Theme ──────────────────────────────────────────────────────────────────
@@ -43,22 +43,10 @@ const DEVICE_NAME = "SS-001@KLETech";
 const SOFTWARE_VERSION = "1.0.0";
 
 // ─── Types ──────────────────────────────────────────────────────────────────
-type MotorData = {
-  L1: number;
-  L2: number;
-  position: number;
-  speed: number;
-};
-
-type MotorsState = {
-  N17_1: MotorData;
-  N23_2: MotorData;
-  N34_2: MotorData;
-};
-
+type MotorData = { L1: number; L2: number; position: number; speed: number };
+type MotorsState = { N17_1: MotorData; N23_2: MotorData; N34_2: MotorData };
 type FanMode = "automatic" | "manual";
 type FanStatus = "on" | "off";
-
 type FanState = {
   mode: FanMode;
   status: FanStatus; // used in manual mode
@@ -66,10 +54,14 @@ type FanState = {
   speed: number; // real RPM from DB
   updatedAt: number;
 };
+type FanEvent = {
+  id: number;
+  time: string;
+  text: string;
+  tone: "on" | "off" | "info";
+};
 
-type FanEvent = { id: number; time: string; text: string; tone: "on" | "off" | "info" };
-
-// ─── Skeleton ──────────────────────────────────────────────────────────────
+// ─── Skeleton ───────────────────────────────────────────────────────────────
 const Skeleton = ({
   width,
   height,
@@ -81,22 +73,14 @@ const Skeleton = ({
 }) => {
   const pulse = useRef(new Animated.Value(0.45)).current;
   useEffect(() => {
-    const loop = Animated.loop(
-      Animated.sequence([
-        Animated.timing(pulse, {
-          toValue: 1,
-          duration: 800,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }),
-        Animated.timing(pulse, {
-          toValue: 0.45,
-          duration: 800,
-          easing: Easing.inOut(Easing.quad),
-          useNativeDriver: true,
-        }),
-      ]),
-    );
+    const step = (toValue: number) =>
+      Animated.timing(pulse, {
+        toValue,
+        duration: 800,
+        easing: Easing.inOut(Easing.quad),
+        useNativeDriver: true,
+      });
+    const loop = Animated.loop(Animated.sequence([step(1), step(0.45)]));
     loop.start();
     return () => loop.stop();
   }, []);
@@ -113,14 +97,21 @@ const Skeleton = ({
   );
 };
 
-// ─── Speed Arc Gauge Component ─────────────────────────────────────────────
-const SpeedGauge = ({ speed, maxSpeed = 2000 }: { speed: number; maxSpeed?: number }) => {
+// ─── Speed Arc Gauge ────────────────────────────────────────────────────────
+const SpeedGauge = ({
+  speed,
+  maxSpeed = 2000,
+}: {
+  speed: number;
+  maxSpeed?: number;
+}) => {
   const size = 160;
   const strokeWidth = 14;
   const radius = (size - strokeWidth) / 2;
   const circumference = Math.PI * radius;
   const percentage = Math.min(Math.max(speed / maxSpeed, 0), 1);
   const strokeDashoffset = circumference - percentage * circumference;
+  const arc = `M ${strokeWidth / 2} ${size / 2} A ${radius} ${radius} 0 0 1 ${size - strokeWidth / 2} ${size / 2}`;
 
   let activeColor = "#2a3a5c";
   if (speed >= 1 && speed <= 600) activeColor = "#f2b53a";
@@ -128,17 +119,25 @@ const SpeedGauge = ({ speed, maxSpeed = 2000 }: { speed: number; maxSpeed?: numb
   else if (speed > 1500) activeColor = "#ef4444";
 
   return (
-    <View style={{ width: size, height: size / 2, alignItems: "center", justifyContent: "center", marginVertical: 10 }}>
+    <View
+      style={{
+        width: size,
+        height: size / 2,
+        alignItems: "center",
+        justifyContent: "center",
+        marginVertical: 10,
+      }}
+    >
       <Svg width={size} height={size / 2} viewBox={`0 0 ${size} ${size / 2}`}>
         <Path
-          d={`M ${strokeWidth / 2} ${size / 2} A ${radius} ${radius} 0 0 1 ${size - strokeWidth / 2} ${size / 2}`}
+          d={arc}
           fill="none"
           stroke="#2a3a5c"
           strokeWidth={strokeWidth}
           strokeLinecap="round"
         />
         <Path
-          d={`M ${strokeWidth / 2} ${size / 2} A ${radius} ${radius} 0 0 1 ${size - strokeWidth / 2} ${size / 2}`}
+          d={arc}
           fill="none"
           stroke={activeColor}
           strokeWidth={strokeWidth}
@@ -155,17 +154,29 @@ const SpeedGauge = ({ speed, maxSpeed = 2000 }: { speed: number; maxSpeed?: numb
   );
 };
 
-// ─── Status Pill Component ─────────────────────────────────────────────────
+// ─── Status Pill ────────────────────────────────────────────────────────────
 const StatusPill = ({ active, label }: { active: boolean; label: string }) => (
-  <View style={[styles.statusPill, active ? styles.pillActive : styles.pillInactive]}>
-    <View style={[styles.statusDot, { backgroundColor: active ? "#10b981" : "#ef4444" }]} />
-    <Text style={[styles.statusLabel, { color: active ? "#34d399" : "#f87171" }]}>
+  <View
+    style={[
+      styles.statusPill,
+      active ? styles.pillActive : styles.pillInactive,
+    ]}
+  >
+    <View
+      style={[
+        styles.statusDot,
+        { backgroundColor: active ? "#10b981" : "#ef4444" },
+      ]}
+    />
+    <Text
+      style={[styles.statusLabel, { color: active ? "#34d399" : "#f87171" }]}
+    >
       {label}
     </Text>
   </View>
 );
 
-// ─── Fan Control Card ──────────────────────────────────────────────────────
+// ─── Fan Control Card ───────────────────────────────────────────────────────
 const FanCard = ({
   fan,
   pending,
@@ -182,7 +193,7 @@ const FanCard = ({
   const spin = useRef(new Animated.Value(0)).current;
   const loopRef = useRef<Animated.CompositeAnimation | null>(null);
 
-  // Manual -> follows `status`; Automatic -> follows `autostatus` (1 = spinning, 0 = stopped)
+  // Manual follows `status`; Automatic follows `autostatus`
   const isManual = fan?.mode === "manual";
   const isRunning = fan
     ? fan.mode === "manual"
@@ -190,14 +201,16 @@ const FanCard = ({
       : fan.autostatus === 1
     : false;
 
-  // Spin duration follows the real RPM: faster RPM = faster spin (500ms – 1800ms per turn)
+  // Faster RPM = faster spin (500ms – 1800ms per turn)
   const rpm = fan?.speed ?? 0;
-  const spinDuration = Math.round(1800 - Math.min(Math.max(rpm, 0), 2000) / 2000 * 1300);
+  const spinDuration = Math.round(
+    1800 - (Math.min(Math.max(rpm, 0), 2000) / 2000) * 1300,
+  );
 
   useEffect(() => {
     loopRef.current?.stop();
+    spin.setValue(0);
     if (isRunning) {
-      spin.setValue(0);
       loopRef.current = Animated.loop(
         Animated.timing(spin, {
           toValue: 1,
@@ -207,8 +220,6 @@ const FanCard = ({
         }),
       );
       loopRef.current.start();
-    } else {
-      spin.setValue(0);
     }
     return () => loopRef.current?.stop();
   }, [isRunning, spinDuration]);
@@ -237,9 +248,11 @@ const FanCard = ({
         <Skeleton width={"100%"} height={52} borderRadius={14} />
         <View style={{ height: 12 }} />
         <View style={{ flexDirection: "row", gap: 10 }}>
-          <View style={{ flex: 1 }}><Skeleton width={"100%"} height={60} borderRadius={12} /></View>
-          <View style={{ flex: 1 }}><Skeleton width={"100%"} height={60} borderRadius={12} /></View>
-          <View style={{ flex: 1 }}><Skeleton width={"100%"} height={60} borderRadius={12} /></View>
+          {[0, 1, 2].map((i) => (
+            <View key={i} style={{ flex: 1 }}>
+              <Skeleton width={"100%"} height={60} borderRadius={12} />
+            </View>
+          ))}
         </View>
       </View>
     );
@@ -247,6 +260,12 @@ const FanCard = ({
 
   const busy = pending !== null;
   const controlsLocked = !isManual || busy;
+  const onActive = isManual && fan.status === "on";
+  const offActive = isManual && fan.status === "off";
+  const idleBtn = {
+    backgroundColor: "rgba(255,255,255,0.04)",
+    borderColor: "rgba(255,255,255,0.12)",
+  };
 
   return (
     <View style={styles.fanCard}>
@@ -262,13 +281,27 @@ const FanCard = ({
           style={[
             styles.fanStatePill,
             {
-              backgroundColor: isRunning ? "rgba(16,185,129,0.15)" : "rgba(239,68,68,0.12)",
-              borderColor: isRunning ? "rgba(16,185,129,0.4)" : "rgba(239,68,68,0.35)",
+              backgroundColor: isRunning
+                ? "rgba(16,185,129,0.15)"
+                : "rgba(239,68,68,0.12)",
+              borderColor: isRunning
+                ? "rgba(16,185,129,0.4)"
+                : "rgba(239,68,68,0.35)",
             },
           ]}
         >
-          <View style={[styles.statusDot, { backgroundColor: isRunning ? "#34d399" : "#f87171" }]} />
-          <Text style={[styles.heroStatusText, { color: isRunning ? "#6ee7b7" : "#fca5a5" }]}>
+          <View
+            style={[
+              styles.statusDot,
+              { backgroundColor: isRunning ? "#34d399" : "#f87171" },
+            ]}
+          />
+          <Text
+            style={[
+              styles.heroStatusText,
+              { color: isRunning ? "#6ee7b7" : "#fca5a5" },
+            ]}
+          >
             {isRunning ? "SPINNING" : "STOPPED"}
           </Text>
         </View>
@@ -279,13 +312,21 @@ const FanCard = ({
         <View
           style={[
             styles.fanGlow,
-            { backgroundColor: isRunning ? "rgba(16,185,129,0.14)" : "rgba(255,255,255,0.04)" },
+            {
+              backgroundColor: isRunning
+                ? "rgba(16,185,129,0.14)"
+                : "rgba(255,255,255,0.04)",
+            },
           ]}
         >
           <View
             style={[
               styles.fanCircle,
-              { borderColor: isRunning ? "rgba(16,185,129,0.55)" : "rgba(255,255,255,0.15)" },
+              {
+                borderColor: isRunning
+                  ? "rgba(16,185,129,0.55)"
+                  : "rgba(255,255,255,0.15)",
+              },
             ]}
           >
             <Animated.View style={{ transform: [{ rotate }] }}>
@@ -299,7 +340,7 @@ const FanCard = ({
         </View>
       </View>
 
-      {/* RPM gauge (real value from `speed`) */}
+      {/* RPM gauge */}
       <View style={styles.fanGaugeWrap}>
         <SpeedGauge speed={fan.speed} maxSpeed={2000} />
         <Text style={styles.fanCaption}>
@@ -319,7 +360,11 @@ const FanCard = ({
           style={[styles.segmentBtn, !isManual && styles.segmentBtnActive]}
         >
           <Zap size={15} color={!isManual ? NAVY : "rgba(255,255,255,0.6)"} />
-          <Text style={[styles.segmentText, !isManual && styles.segmentTextActive]}>Automatic</Text>
+          <Text
+            style={[styles.segmentText, !isManual && styles.segmentTextActive]}
+          >
+            Automatic
+          </Text>
         </TouchableOpacity>
         <TouchableOpacity
           activeOpacity={0.8}
@@ -328,7 +373,11 @@ const FanCard = ({
           style={[styles.segmentBtn, isManual && styles.segmentBtnActive]}
         >
           <Hand size={15} color={isManual ? NAVY : "rgba(255,255,255,0.6)"} />
-          <Text style={[styles.segmentText, isManual && styles.segmentTextActive]}>Manual</Text>
+          <Text
+            style={[styles.segmentText, isManual && styles.segmentTextActive]}
+          >
+            Manual
+          </Text>
         </TouchableOpacity>
       </View>
 
@@ -350,38 +399,43 @@ const FanCard = ({
           onPress={() => onChangeStatus("on")}
           style={[
             styles.ctrlBtn,
-            isManual && fan.status === "on"
+            onActive
               ? { backgroundColor: "rgba(16,185,129,0.2)", borderColor: GREEN }
-              : { backgroundColor: "rgba(255,255,255,0.04)", borderColor: "rgba(255,255,255,0.12)" },
+              : idleBtn,
           ]}
         >
-          <Power size={18} color={isManual && fan.status === "on" ? "#34d399" : "rgba(255,255,255,0.6)"} />
+          <Power
+            size={18}
+            color={onActive ? "#34d399" : "rgba(255,255,255,0.6)"}
+          />
           <Text
             style={[
               styles.ctrlText,
-              { color: isManual && fan.status === "on" ? "#6ee7b7" : "rgba(255,255,255,0.7)" },
+              { color: onActive ? "#6ee7b7" : "rgba(255,255,255,0.7)" },
             ]}
           >
             ON
           </Text>
         </TouchableOpacity>
-
         <TouchableOpacity
           activeOpacity={0.8}
           disabled={controlsLocked}
           onPress={() => onChangeStatus("off")}
           style={[
             styles.ctrlBtn,
-            isManual && fan.status === "off"
+            offActive
               ? { backgroundColor: "rgba(239,68,68,0.18)", borderColor: RED }
-              : { backgroundColor: "rgba(255,255,255,0.04)", borderColor: "rgba(255,255,255,0.12)" },
+              : idleBtn,
           ]}
         >
-          <Power size={18} color={isManual && fan.status === "off" ? "#f87171" : "rgba(255,255,255,0.6)"} />
+          <Power
+            size={18}
+            color={offActive ? "#f87171" : "rgba(255,255,255,0.6)"}
+          />
           <Text
             style={[
               styles.ctrlText,
-              { color: isManual && fan.status === "off" ? "#fca5a5" : "rgba(255,255,255,0.7)" },
+              { color: offActive ? "#fca5a5" : "rgba(255,255,255,0.7)" },
             ]}
           >
             OFF
@@ -393,8 +447,8 @@ const FanCard = ({
         <View style={styles.lockNote}>
           <Lock size={13} color={GOLD} />
           <Text style={styles.lockNoteText}>
-            Automatic mode is active. The fan follows the auto signal, so ON / OFF is locked. Switch to
-            Manual to control it yourself.
+            Automatic mode is active. The fan follows the auto signal, so ON /
+            OFF is locked. Switch to Manual to control it yourself.
           </Text>
         </View>
       )}
@@ -407,13 +461,19 @@ const FanCard = ({
           <Text style={styles.infoLabel}>SPEED RPM</Text>
         </View>
         <View style={styles.infoTile}>
-          {isManual ? <Hand size={14} color={GOLD} /> : <Zap size={14} color={GOLD} />}
+          {isManual ? (
+            <Hand size={14} color={GOLD} />
+          ) : (
+            <Zap size={14} color={GOLD} />
+          )}
           <Text style={styles.infoValue}>{isManual ? "Manual" : "Auto"}</Text>
           <Text style={styles.infoLabel}>MODE</Text>
         </View>
         <View style={styles.infoTile}>
           <Radio size={14} color={GOLD} />
-          <Text style={styles.infoValue}>{fan.autostatus === 1 ? "Active" : "Idle"}</Text>
+          <Text style={styles.infoValue}>
+            {fan.autostatus === 1 ? "Active" : "Idle"}
+          </Text>
           <Text style={styles.infoLabel}>AUTO SIGNAL</Text>
         </View>
       </View>
@@ -439,7 +499,14 @@ const FanCard = ({
               <View
                 style={[
                   styles.activityDot,
-                  { backgroundColor: e.tone === "on" ? "#34d399" : e.tone === "off" ? "#f87171" : GOLD },
+                  {
+                    backgroundColor:
+                      e.tone === "on"
+                        ? "#34d399"
+                        : e.tone === "off"
+                          ? "#f87171"
+                          : GOLD,
+                  },
                 ]}
               />
               <Text style={styles.activityText}>{e.text}</Text>
@@ -452,7 +519,7 @@ const FanCard = ({
   );
 };
 
-// ─── Main Screen ───────────────────────────────────────────────────────────
+// ─── Main Screen ────────────────────────────────────────────────────────────
 export default function Device() {
   const [isOnline, setIsOnline] = useState<boolean | null>(null);
   const [motors, setMotors] = useState<MotorsState | null>(null);
@@ -470,77 +537,83 @@ export default function Device() {
       minute: "2-digit",
       second: "2-digit",
     });
-    setEvents((prev) => [{ id: eventId.current++, time, text, tone }, ...prev].slice(0, 3));
+    setEvents((prev) =>
+      [{ id: eventId.current++, time, text, tone }, ...prev].slice(0, 3),
+    );
   };
 
+  // 1. Device status listener (always running)
   useEffect(() => {
-    // 1. Device Status Listener
-    const deviceRef = ref(db, "device/online");
     const unsubDevice = onValue(
-      deviceRef,
+      ref(db, "device/online"),
       (snapshot) => setIsOnline(snapshot.val() === true),
       () => setIsOnline(false),
     );
+    return () => unsubDevice();
+  }, []);
 
-    // 2. Motor Data Listener
-    const motorsRef = ref(db, "moterdetails");
+  // 2. Motor + fan listeners (only while the device is online)
+  useEffect(() => {
+    if (isOnline !== true) {
+      // Clear old values so stale data is never shown
+      setMotors(null);
+      setFan(null);
+      setPending(null);
+      setEvents([]);
+      prevFan.current = null;
+      return;
+    }
+
     const unsubMotors = onValue(
-      motorsRef,
+      ref(db, "moterdetails"),
       (snapshot) => {
         const data = snapshot.val();
-
-        if (data) {
-          const getMotor = (key: string): MotorData => {
-            const m = data[key];
-            return {
-              L1: m?.L1 !== undefined ? Number(m.L1) : 0,
-              L2: m?.L2 !== undefined ? Number(m.L2) : 0,
-              position: m?.position !== undefined ? Number(m.position) : 0,
-              speed: m?.speed !== undefined ? Number(m.speed) : 0,
-            };
+        const getMotor = (key: string): MotorData => {
+          const m = data?.[key];
+          return {
+            L1: Number(m?.L1 ?? 0),
+            L2: Number(m?.L2 ?? 0),
+            position: Number(m?.position ?? 0),
+            speed: Number(m?.speed ?? 0),
           };
-
-          setMotors({
-            N17_1: getMotor("N17(1)"),
-            N23_2: getMotor("N23(2)"),
-            N34_2: getMotor("N34(2)"),
-          });
-        } else {
-          const defaultMotor = { L1: 0, L2: 0, position: 0, speed: 0 };
-          setMotors({
-            N17_1: defaultMotor,
-            N23_2: defaultMotor,
-            N34_2: defaultMotor,
-          });
-        }
+        };
+        setMotors({
+          N17_1: getMotor("N17(1)"),
+          N23_2: getMotor("N23(2)"),
+          N34_2: getMotor("N34(2)"),
+        });
       },
       (err) => console.error("Motor DB Error:", err),
     );
 
-    // 3. Fan Listener -> 'fandetails'
-    const fanRef = ref(db, "fandetails");
     const unsubFan = onValue(
-      fanRef,
+      ref(db, "fandetails"),
       (snapshot) => {
         const data = snapshot.val() || {};
         const mode: FanMode =
-          String(data.mode ?? "automatic").toLowerCase() === "manual" ? "manual" : "automatic";
+          String(data.mode ?? "automatic").toLowerCase() === "manual"
+            ? "manual"
+            : "automatic";
         const status: FanStatus =
           String(data.status ?? "off").toLowerCase() === "on" ? "on" : "off";
         const autostatus = Number(data.autostatus) === 1 ? 1 : 0;
-        const speed =
-          data.speed !== undefined && !isNaN(Number(data.speed)) ? Number(data.speed) : 0;
-
+        const speed = Number(data.speed) || 0;
         const running = mode === "manual" ? status === "on" : autostatus === 1;
 
-        // Log real changes (skip the very first load)
+        // Log real changes (skip the first load)
         const prev = prevFan.current;
         if (prev) {
           if (prev.mode !== mode) {
-            pushEvent(`Mode changed to ${mode === "manual" ? "Manual" : "Automatic"}`, "info");
+            pushEvent(
+              `Mode changed to ${mode === "manual" ? "Manual" : "Automatic"}`,
+              "info",
+            );
           }
           if (prev.running !== running) {
-            pushEvent(running ? "Fan started spinning" : "Fan stopped", running ? "on" : "off");
+            pushEvent(
+              running ? "Fan started spinning" : "Fan stopped",
+              running ? "on" : "off",
+            );
           }
         }
         prevFan.current = { mode, running };
@@ -554,15 +627,14 @@ export default function Device() {
     );
 
     return () => {
-      unsubDevice();
       unsubMotors();
       unsubFan();
     };
-  }, []);
+  }, [isOnline]);
 
-  // ── Fan write handlers ──
+  // ── Fan write handlers (blocked while offline) ──
   const handleChangeMode = async (mode: FanMode) => {
-    if (!fan || fan.mode === mode || pending) return;
+    if (isOnline !== true || !fan || fan.mode === mode || pending) return;
     setPending("mode");
     try {
       await update(ref(db, "fandetails"), { mode });
@@ -576,7 +648,14 @@ export default function Device() {
 
   const handleChangeStatus = async (status: FanStatus) => {
     // Guard: only works in manual mode
-    if (!fan || fan.mode !== "manual" || fan.status === status || pending) return;
+    if (
+      isOnline !== true ||
+      !fan ||
+      fan.mode !== "manual" ||
+      fan.status === status ||
+      pending
+    )
+      return;
     setPending("status");
     try {
       await update(ref(db, "fandetails"), { status });
@@ -593,7 +672,6 @@ export default function Device() {
 
   const renderMotorCard = (title: string, data?: MotorData) => {
     if (!data) return null;
-
     return (
       <View style={styles.motorCard}>
         <View style={styles.motorHeader}>
@@ -603,17 +681,16 @@ export default function Device() {
             </View>
             <Text style={styles.motorTitle}>{title}</Text>
           </View>
-
           <View style={{ alignItems: "flex-end" }}>
             <Text style={styles.motorPositionLabel}>MOTOR POSITION</Text>
-            <Text style={styles.motorPosition}>{data.position.toFixed(1)}°</Text>
+            <Text style={styles.motorPosition}>
+              {data.position.toFixed(1)}°
+            </Text>
           </View>
         </View>
-
         <View style={styles.gaugeContainer}>
           <SpeedGauge speed={data.speed} maxSpeed={2000} />
         </View>
-
         <View style={styles.limitRow}>
           <StatusPill active={data.L1 === 1} label="L1 LIMIT" />
           <StatusPill active={data.L2 === 1} label="L2 LIMIT" />
@@ -649,13 +726,27 @@ export default function Device() {
                 style={[
                   styles.heroStatusPill,
                   {
-                    backgroundColor: online ? "rgba(16,185,129,0.15)" : "rgba(239,68,68,0.15)",
-                    borderColor: online ? "rgba(16,185,129,0.4)" : "rgba(239,68,68,0.4)",
+                    backgroundColor: online
+                      ? "rgba(16,185,129,0.15)"
+                      : "rgba(239,68,68,0.15)",
+                    borderColor: online
+                      ? "rgba(16,185,129,0.4)"
+                      : "rgba(239,68,68,0.4)",
                   },
                 ]}
               >
-                <View style={[styles.statusDot, { backgroundColor: online ? "#34d399" : "#f87171" }]} />
-                <Text style={[styles.heroStatusText, { color: online ? "#6ee7b7" : "#fca5a5" }]}>
+                <View
+                  style={[
+                    styles.statusDot,
+                    { backgroundColor: online ? "#34d399" : "#f87171" },
+                  ]}
+                />
+                <Text
+                  style={[
+                    styles.heroStatusText,
+                    { color: online ? "#6ee7b7" : "#fca5a5" },
+                  ]}
+                >
                   {online ? "Online" : "Offline"}
                 </Text>
               </View>
@@ -680,38 +771,41 @@ export default function Device() {
           </View>
         </View>
 
-        {/* ── Motor Telemetry Section ── */}
-        <View style={styles.sectionHeader}>
-          <Activity size={20} color={NAVY} />
-          <Text style={styles.sectionTitle}>Motor Telemetry</Text>
-        </View>
+        {/* Motor + Fan sections: only when the device is online */}
+        {online && (
+          <>
+            <View style={styles.sectionHeader}>
+              <Activity size={20} color={NAVY} />
+              <Text style={styles.sectionTitle}>Motor Telemetry</Text>
+            </View>
 
-        {!motors ? (
-          <View style={styles.loadingMotors}>
-            <ActivityIndicator size="large" color={GOLD} />
-            <Text style={styles.loadingText}>Connecting to motors...</Text>
-          </View>
-        ) : (
-          <View style={styles.motorGrid}>
-            {renderMotorCard("N17 (1)", motors.N17_1)}
-            {renderMotorCard("N23 (2)", motors.N23_2)}
-            {renderMotorCard("N34 (2)", motors.N34_2)}
-          </View>
+            {!motors ? (
+              <View style={styles.loadingMotors}>
+                <ActivityIndicator size="large" color={GOLD} />
+                <Text style={styles.loadingText}>Connecting to motors...</Text>
+              </View>
+            ) : (
+              <View style={styles.motorGrid}>
+                {renderMotorCard("N17 (1)", motors.N17_1)}
+                {renderMotorCard("N23 (2)", motors.N23_2)}
+                {renderMotorCard("N34 (2)", motors.N34_2)}
+              </View>
+            )}
+
+            <View style={[styles.sectionHeader, { marginTop: 28 }]}>
+              <Wind size={20} color={NAVY} />
+              <Text style={styles.sectionTitle}>Fan Control</Text>
+            </View>
+
+            <FanCard
+              fan={fan}
+              pending={pending}
+              events={events}
+              onChangeMode={handleChangeMode}
+              onChangeStatus={handleChangeStatus}
+            />
+          </>
         )}
-
-        {/* ── Fan Control Section (below Motor Telemetry) ── */}
-        <View style={[styles.sectionHeader, { marginTop: 28 }]}>
-          <Wind size={20} color={NAVY} />
-          <Text style={styles.sectionTitle}>Fan Control</Text>
-        </View>
-
-        <FanCard
-          fan={fan}
-          pending={pending}
-          events={events}
-          onChangeMode={handleChangeMode}
-          onChangeStatus={handleChangeStatus}
-        />
       </ScrollView>
     </SafeAreaView>
   );
@@ -719,9 +813,15 @@ export default function Device() {
 
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: PAGE_BG },
-  pageContent: { padding: 16, paddingBottom: 40, maxWidth: 800, width: "100%", alignSelf: "center" },
+  pageContent: {
+    padding: 16,
+    paddingBottom: 40,
+    maxWidth: 800,
+    width: "100%",
+    alignSelf: "center",
+  },
 
-  /* ── Hero Summary ── */
+  /* Hero */
   hero: {
     backgroundColor: NAVY,
     borderRadius: 22,
@@ -789,12 +889,7 @@ const styles = StyleSheet.create({
   },
   heroStatusText: { fontSize: 12, fontWeight: "800", letterSpacing: 0.3 },
   statusDot: { width: 8, height: 8, borderRadius: 4 },
-
-  /* Details Grid */
-  detailsGrid: {
-    flexDirection: "row",
-    gap: 12,
-  },
+  detailsGrid: { flexDirection: "row", gap: 12 },
   detailsGridItem: {
     flex: 1,
     flexDirection: "row",
@@ -813,7 +908,7 @@ const styles = StyleSheet.create({
   },
   detailsValue: { color: "#fff", fontSize: 14, fontWeight: "700" },
 
-  /* ── Section header ── */
+  /* Section header */
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
@@ -828,7 +923,7 @@ const styles = StyleSheet.create({
     letterSpacing: -0.5,
   },
 
-  /* ── Fan Card ── */
+  /* Fan card */
   fanCard: {
     backgroundColor: NAVY_CARD,
     borderRadius: 24,
@@ -861,10 +956,7 @@ const styles = StyleSheet.create({
     gap: 6,
     borderWidth: 1,
   },
-  fanVisualWrap: {
-    alignItems: "center",
-    marginTop: 18,
-  },
+  fanVisualWrap: { alignItems: "center", marginTop: 18 },
   fanGlow: {
     width: 128,
     height: 128,
@@ -881,11 +973,7 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     backgroundColor: "rgba(11,20,40,0.6)",
   },
-  fanGaugeWrap: {
-    alignItems: "center",
-    marginTop: 10,
-    marginBottom: 18,
-  },
+  fanGaugeWrap: { alignItems: "center", marginTop: 10, marginBottom: 18 },
   fanCaption: {
     marginTop: 10,
     fontSize: 12,
@@ -906,14 +994,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     marginTop: 16,
   },
-  syncText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: GOLD,
-    marginBottom: 8,
-  },
-
-  /* Mode segmented control */
+  syncText: { fontSize: 11, fontWeight: "700", color: GOLD, marginBottom: 8 },
   segment: {
     flexDirection: "row",
     backgroundColor: "rgba(255,255,255,0.06)",
@@ -938,8 +1019,6 @@ const styles = StyleSheet.create({
     color: "rgba(255,255,255,0.6)",
   },
   segmentTextActive: { color: NAVY, fontWeight: "800" },
-
-  /* ON / OFF buttons */
   controlRow: { flexDirection: "row", gap: 12 },
   ctrlBtn: {
     flex: 1,
@@ -970,8 +1049,6 @@ const styles = StyleSheet.create({
     fontWeight: "500",
     color: "rgba(255,255,255,0.7)",
   },
-
-  /* Info tiles */
   infoRow: { flexDirection: "row", gap: 10, marginTop: 18 },
   infoTile: {
     flex: 1,
@@ -1008,8 +1085,6 @@ const styles = StyleSheet.create({
     color: "rgba(255,255,255,0.4)",
     fontVariant: ["tabular-nums"],
   },
-
-  /* Activity */
   activityBox: {
     marginTop: 18,
     paddingTop: 14,
@@ -1035,23 +1110,14 @@ const styles = StyleSheet.create({
     fontVariant: ["tabular-nums"],
   },
 
-  /* ── Motor Section ── */
+  /* Motor section */
   loadingMotors: {
     padding: 40,
     alignItems: "center",
     justifyContent: "center",
   },
-  loadingText: {
-    marginTop: 12,
-    color: MUTED,
-    fontSize: 14,
-    fontWeight: "500",
-  },
-  motorGrid: {
-    gap: 16,
-  },
-
-  /* ── Dark Mode Motor Card ── */
+  loadingText: { marginTop: 12, color: MUTED, fontSize: 14, fontWeight: "500" },
+  motorGrid: { gap: 16 },
   motorCard: {
     backgroundColor: NAVY_CARD,
     borderRadius: 24,
@@ -1098,15 +1164,8 @@ const styles = StyleSheet.create({
     color: GOLD,
     fontVariant: ["tabular-nums"],
   },
-  gaugeContainer: {
-    alignItems: "center",
-    marginBottom: 16,
-  },
-  gaugeTextWrap: {
-    position: "absolute",
-    bottom: 15,
-    alignItems: "center",
-  },
+  gaugeContainer: { alignItems: "center", marginBottom: 16 },
+  gaugeTextWrap: { position: "absolute", bottom: 15, alignItems: "center" },
   gaugeValue: {
     fontSize: 38,
     fontWeight: "900",
@@ -1122,11 +1181,8 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
   },
 
-  /* Limit Switches */
-  limitRow: {
-    flexDirection: "row",
-    gap: 12,
-  },
+  /* Limit switches */
+  limitRow: { flexDirection: "row", gap: 12 },
   statusPill: {
     flex: 1,
     flexDirection: "row",
@@ -1145,9 +1201,5 @@ const styles = StyleSheet.create({
     backgroundColor: "rgba(239,68,68,0.05)",
     borderColor: "rgba(239,68,68,0.2)",
   },
-  statusLabel: {
-    fontSize: 13,
-    fontWeight: "800",
-    letterSpacing: 0.5,
-  },
+  statusLabel: { fontSize: 13, fontWeight: "800", letterSpacing: 0.5 },
 });

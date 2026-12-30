@@ -32,6 +32,9 @@ const MUTED = "#64748b";
 const DANGER = "#dc2626";
 const DANGER_BG = "#fef2f2";
 
+// Resting position of both arc and carriage
+const HOME_DEG = 90;
+
 // Helper to clamp degree between 0 and 180
 const clampDeg = (val: number) => Math.max(0, Math.min(180, val));
 
@@ -64,9 +67,9 @@ const ControlButton = ({
 const Control = () => {
   // --- State ---
   const [lastAction, setLastAction] = useState("System Idle");
-  const [carriageAngle, setCarriageAngle] = useState(0);
-  const [arcAngle, setArcAngle] = useState(0);
-  const [stepSize, setStepSize] = useState(5); 
+  const [carriageAngle, setCarriageAngle] = useState(HOME_DEG);
+  const [arcAngle, setArcAngle] = useState(HOME_DEG);
+  const [stepSize, setStepSize] = useState(5);
 
   // Device status
   const [isOnline, setIsOnline] = useState(false);
@@ -86,15 +89,16 @@ const Control = () => {
     const unsubscribeMotor = onValue(motorRef, (snapshot) => {
       const data = snapshot.val();
       if (data) {
-        // Handle "HOME" or strings, defaulting to 0
+        // "HOME" or an unreadable value means the 90° resting position
         const rawArc = data.arcAngle;
         const rawCarriage = data.carriageAngle;
 
-        const parsedArc = rawArc === "HOME" ? 0 : parseFloat(rawArc);
-        const parsedCarriage = rawCarriage === "HOME" ? 0 : parseFloat(rawCarriage);
+        const parsedArc = rawArc === "HOME" ? HOME_DEG : parseFloat(rawArc);
+        const parsedCarriage =
+          rawCarriage === "HOME" ? HOME_DEG : parseFloat(rawCarriage);
 
-        setArcAngle(isFinite(parsedArc) ? parsedArc : 0);
-        setCarriageAngle(isFinite(parsedCarriage) ? parsedCarriage : 0);
+        setArcAngle(isFinite(parsedArc) ? parsedArc : HOME_DEG);
+        setCarriageAngle(isFinite(parsedCarriage) ? parsedCarriage : HOME_DEG);
       }
     });
 
@@ -123,7 +127,7 @@ const Control = () => {
     const next = clampDeg(carriageAngle + deg);
     setCarriageAngle(next);
     setLastAction(`Carriage moved to ${next.toFixed(1)}°`);
-    
+
     // Send to hardware
     updateMotorDB(arcAngle, next);
   };
@@ -132,16 +136,16 @@ const Control = () => {
     const next = clampDeg(arcAngle + deg);
     setArcAngle(next);
     setLastAction(`Arc moved to ${next.toFixed(1)}°`);
-    
+
     // Send to hardware
     updateMotorDB(next, carriageAngle);
   };
 
   const goHome = () => {
-    setCarriageAngle(0);
-    setArcAngle(0);
-    setLastAction("Homed to center (0°, 0°)");
-    
+    setCarriageAngle(HOME_DEG);
+    setArcAngle(HOME_DEG);
+    setLastAction(`Homed to center (${HOME_DEG}°, ${HOME_DEG}°)`);
+
     // Send "HOME" to hardware
     set(ref(db, "motor/current"), {
       arcAngle: "HOME",
@@ -172,12 +176,12 @@ const Control = () => {
       "Are you sure you want to immediately halt all motor operations?",
       [
         { text: "Cancel", style: "cancel" },
-        { 
-          text: "STOP NOW", 
-          style: "destructive", 
-          onPress: handleEmergencyStop 
+        {
+          text: "STOP NOW",
+          style: "destructive",
+          onPress: handleEmergencyStop,
         },
-      ]
+      ],
     );
   };
 
@@ -185,8 +189,11 @@ const Control = () => {
 
   return (
     <SafeAreaView style={styles.page} edges={["bottom"]}>
-      <ScrollView style={styles.container} contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
-        
+      <ScrollView
+        style={styles.container}
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+      >
         {/* ─── Device Status Card ─── */}
         <View style={styles.card}>
           <View style={styles.statusHeader}>
@@ -198,7 +205,9 @@ const Control = () => {
                 style={[
                   styles.statusPill,
                   {
-                    backgroundColor: isOnline ? "rgba(16,185,129,0.15)" : "rgba(239,68,68,0.15)",
+                    backgroundColor: isOnline
+                      ? "rgba(16,185,129,0.15)"
+                      : "rgba(239,68,68,0.15)",
                     borderColor: isOnline ? "#34d399" : "#f87171",
                   },
                 ]}
@@ -272,7 +281,9 @@ const Control = () => {
         </View>
 
         {/* ─── Cross Control Pad ─── */}
-        <View style={[styles.padContainer, controlsDisabled && { opacity: 0.5 }]}>
+        <View
+          style={[styles.padContainer, controlsDisabled && { opacity: 0.5 }]}
+        >
           {/* Top Vertical (Arc Up) */}
           <View style={styles.row}>
             <ControlButton
